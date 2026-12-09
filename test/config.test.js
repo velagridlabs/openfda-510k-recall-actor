@@ -32,7 +32,7 @@ test('deploy spec, README pricing and charge event agree', async () => {
     const price = spec.ppe_event[CHARGE_EVENT_NAME].eventPriceUsd;
     assert.ok(readme.includes(`$${price} per record`));
     assert.ok(readme.includes(`$${(price * 1000).toFixed(2)} per 1,000 records`));
-    assert.equal(spec.github_repo, 'Kkordik/openfda-510k-recall-actor');
+    assert.equal(spec.github_repo, 'velagridlabs/openfda-510k-recall-actor');
     assert.doesNotThrow(() => parseInput(spec.test_input));
     assert.match(spec.monetization_notes.join(), /apify-default-dataset-item/);
 });

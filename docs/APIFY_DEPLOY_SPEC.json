@@ -5,7 +5,7 @@
   "seoTitle": "FDA 510(k) Clearance & Device Recall API",
   "seoDescription": "Monitor FDA 510(k) clearances and medical device recalls by company, product code or K-number, with recall class, from the official openFDA API.",
   "categories": ["BUSINESS", "AUTOMATION", "DEVELOPER_TOOLS"],
-  "github_repo": "Kkordik/openfda-510k-recall-actor",
+  "github_repo": "velagridlabs/openfda-510k-recall-actor",
   "ppe_event": {
     "fda-record-delivered": {
       "eventTitle": "FDA record delivered",
