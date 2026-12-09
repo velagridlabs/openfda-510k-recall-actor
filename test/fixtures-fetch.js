@@ -25,3 +25,32 @@ globalThis.fetch = async (input) => {
     }));
     return json(200, { meta: { results: { total: 1200 } }, results });
 };
+
+// Billing resilience: the charge reaches the platform, then the call itself fails.
+if (mode === 'chargefail') {
+    const original = Actor.prototype.charge;
+    Actor.prototype.charge = async function chargeThenThrow(options) {
+        await original.call(this, options);
+        throw new Error('charge response lost');
+    };
+}
+
+// Billing resilience: the first two dataset writes fail with a transient storage error.
+if (mode === 'flakypush') {
+    const original = Actor.prototype.pushData;
+    let failures = 0;
+    Actor.prototype.pushData = async function flakyPush(...args) {
+        if (failures < 2) {
+            failures += 1;
+            throw Object.assign(new Error('storage 503'), { statusCode: 503 });
+        }
+        return original.apply(this, args);
+    };
+}
+
+// Billing resilience: dataset writes keep failing.
+if (mode === 'pushdown') {
+    Actor.prototype.pushData = async function pushDown() {
+        throw Object.assign(new Error('storage 503'), { statusCode: 503 });
+    };
+}

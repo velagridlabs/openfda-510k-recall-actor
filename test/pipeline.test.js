@@ -21,6 +21,8 @@ async function run({ raw = {}, client, sink = fakeSink(), state = initState({}),
         isPpe,
         getRemainingBudget: sink.getRemainingBudget,
         pushData: sink.pushData,
+        charge: sink.charge,
+        sleep: async () => {},
         ...rest,
     });
     return { totals, sink, state };
@@ -96,20 +98,24 @@ test('a zero budget fetches and pushes nothing', async () => {
 
 test('the platform reporting the limit stops the run', async () => {
     const client = fakeClient({ '510k': range(500, make510k) });
-    let pushes = 0;
+    let charges = 0;
+    const items = [];
     const { totals } = await run({
         raw: { datasets: ['510k'], maxItems: 500 },
         client,
         sink: {
             getRemainingBudget: () => Infinity,
-            pushData: async (records) => {
-                pushes += 1;
-                return { chargedCount: 3, eventChargeLimitReached: records.length > 0 };
+            pushData: async (records) => { items.push(...records); },
+            charge: async () => {
+                charges += 1;
+                return { chargedCount: 3, eventChargeLimitReached: true };
             },
         },
     });
-    assert.equal(pushes, 1);
-    assert.equal(totals.pushed, 3);
+    assert.equal(charges, 1);
+    // Written records stay delivered (never lost); only the reported count is billed.
+    assert.equal(totals.pushed, items.length);
+    assert.equal(totals.charged, 3);
     assert.ok(totals.chargeLimitReached);
 });
 

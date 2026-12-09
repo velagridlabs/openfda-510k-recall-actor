@@ -92,22 +92,35 @@ export function fakeClient(rows = {}, { classes = {}, fail = {} } = {}) {
     };
 }
 
-/** Dataset + PPE budget stand-in. `budget` counts affordable events. */
+/**
+ * Dataset + PPE budget stand-in. `budget` counts affordable events. Writes and charges are
+ * separate calls, like Actor.pushData() and Actor.charge(); charges are deduplicated by
+ * idempotency key, like the platform.
+ */
 export function fakeSink({ budget = Infinity } = {}) {
     const items = [];
     const batches = [];
+    const chargeCalls = [];
+    const keys = new Set();
     let charged = 0;
     return {
         items,
         batches,
+        chargeCalls,
         get charged() { return charged; },
         getRemainingBudget: () => budget - charged,
         pushData: async (records) => {
             if (records.length > budget - charged) throw new Error('pushed beyond budget');
             batches.push(records.length);
             items.push(...structuredClone(records));
-            charged += records.length;
-            return { chargedCount: records.length, eventChargeLimitReached: charged >= budget };
+        },
+        charge: async ({ count, idempotencyKey }) => {
+            chargeCalls.push({ count, idempotencyKey });
+            if (keys.has(idempotencyKey)) return { chargedCount: 0, eventChargeLimitReached: charged >= budget };
+            keys.add(idempotencyKey);
+            const chargedCount = Math.min(count, budget - charged);
+            charged += chargedCount;
+            return { chargedCount, eventChargeLimitReached: charged >= budget };
         },
     };
 }

@@ -100,3 +100,30 @@ test('end to end: an aborting event stops billing and keeps progress', async () 
     assert.equal(run.charged, run.items.length);
     assert.equal(run.state.counters.pushed, run.items.length);
 });
+
+test('end to end: a charge that throws after debiting keeps the delivered records and fails cleanly', async () => {
+    const run = await runActor({ ...input, maxItems: 300 }, { mode: 'chargefail' });
+    assert.notEqual(run.code, 0);
+    assert.equal(run.items.length, 100);
+    assert.equal(run.charged, 100);
+    assert.equal(run.output.charged, 100);
+    assert.equal(run.output.pushed, 100);
+    assert.match(run.output.chargeError, /charge response lost/);
+    assert.equal(run.state.counters.pushed, 100);
+    assert.match(run.log, /Billing failed after 100 records were delivered/);
+});
+
+test('end to end: transient dataset write errors are retried and billed once', async () => {
+    const run = await runActor({ ...input, maxItems: 30 }, { mode: 'flakypush' });
+    assert.equal(run.code, 0, run.log);
+    assert.equal(run.items.length, 30);
+    assert.equal(run.charged, 30);
+    assert.equal(run.output.charged, 30);
+    assert.match(run.log, /attempt 1\/3/);
+});
+
+test('end to end: exhausted dataset writes fail the run unbilled', async () => {
+    const run = await runActor({ ...input, maxItems: 30 }, { mode: 'pushdown' });
+    assert.notEqual(run.code, 0);
+    assert.equal(run.items.length + run.charged, 0);
+});

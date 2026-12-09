@@ -3,10 +3,15 @@
  *
  * Invariants:
  *  - only real records are pushed, and only pushed records are charged;
+ *  - records are written BEFORE they are charged, so a billed record can never be missing from
+ *    the dataset; a transient write error is retried (bounded) and an exhausted write bills nothing;
+ *  - every charge carries a deterministic idempotency key, so a repeated charge is not billed twice;
+ *  - a charge error after a successful write keeps the delivered records and stops the run cleanly;
  *  - the remaining budget is checked before every push, so nothing is pushed or fetched beyond it;
  *  - a dataset cursor advances only after its records were written;
  *  - progress can be rebuilt from the dataset, so a stale RUN_STATE cannot cause a duplicate.
  */
+import { createHash } from 'node:crypto';
 import { MAX_RESULT_WINDOW, UpstreamError } from './client.js';
 import {
     buildClassLookupSearch, buildSearch, isSafeRecallNumber, sortFor,
@@ -17,6 +22,46 @@ export const CHARGE_EVENT_NAME = 'fda-record-delivered';
 export const PAGE_SIZE = 500;
 export const PUSH_BATCH_SIZE = 100;
 const CLASS_LOOKUP_CHUNK = 100;
+/** Total attempts for one dataset write (the first try plus two retries). */
+export const PUSH_MAX_ATTEMPTS = 3;
+export const PUSH_RETRY_BASE_MS = 250;
+const PUSH_RETRY_MAX_MS = 2000;
+
+const defaultSleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/** Errors worth another write attempt: network failures, timeouts, 408/429 and 5xx. */
+export function isTransientStorageError(err) {
+    const status = Number(err?.statusCode ?? err?.status ?? err?.response?.status);
+    if (Number.isInteger(status) && status >= 400 && status < 500) return status === 408 || status === 429;
+    // A rejected item (schema validation, oversize payload) would fail the same way again.
+    if (err?.name === 'ArgumentError' || err?.name === 'TypeError') return false;
+    return true;
+}
+
+/**
+ * Deterministic idempotency key for charging one batch: the same records always produce the
+ * same key, so the platform ignores a repeated charge for them within the run.
+ */
+export function chargeIdempotencyKey(records, runId = 'local') {
+    const digest = createHash('sha256').update(records.map(dedupeKey).sort().join('\n')).digest('hex').slice(0, 32);
+    return `${runId}-${CHARGE_EVENT_NAME}-${records.length}-${digest}`;
+}
+
+/** Write with bounded, jittered exponential backoff on transient errors. */
+export async function pushWithRetry(pushData, records, {
+    attempts = PUSH_MAX_ATTEMPTS, baseMs = PUSH_RETRY_BASE_MS, sleep = defaultSleep, logger, random = Math.random,
+} = {}) {
+    for (let attempt = 1; ; attempt += 1) {
+        try {
+            return await pushData(records);
+        } catch (err) {
+            if (attempt >= attempts || !isTransientStorageError(err)) throw err;
+            const delay = Math.min(PUSH_RETRY_MAX_MS, baseMs * 2 ** (attempt - 1)) * (0.75 + random() / 2);
+            logger?.warning(`Dataset write failed (attempt ${attempt}/${attempts}): ${err.message}. Retrying.`);
+            await sleep(Math.round(delay));
+        }
+    }
+}
 
 export function initState(state) {
     const target = state && typeof state === 'object' ? state : {};
@@ -75,6 +120,9 @@ export async function runPipeline({
     isPpe = false,
     getRemainingBudget = () => Infinity,
     pushData,
+    charge = async ({ count }) => ({ chargedCount: count, eventChargeLimitReached: false }),
+    runId = 'local',
+    sleep = defaultSleep,
     persist = async () => {},
     shouldStop = () => false,
     logger = { info: () => {}, warning: () => {} },
@@ -105,6 +153,7 @@ export async function runPipeline({
     let chargeLimitReached = false;
     let itemLimitReached = false;
     let stoppedEarly = false;
+    let chargeError = null;
 
     const remainingItems = () => input.maxItems - counters.pushed;
     const budget = () => (isPpe ? getRemainingBudget() : Infinity);
@@ -221,36 +270,41 @@ export async function runPipeline({
             }
         }
 
-        let delivered = batch.length;
         if (batch.length) {
-            const result = await pushData(batch);
-            if (isPpe) {
-                counters.charged += result?.chargedCount ?? 0;
-                if (result?.eventChargeLimitReached) {
-                    chargeLimitReached = true;
-                    delivered = Math.min(batch.length, result.chargedCount ?? batch.length);
-                }
-            }
+            // Write first: a record is never billed unless it is in the dataset. An exhausted or
+            // permanent write error propagates with nothing charged and nothing marked delivered.
+            await pushWithRetry(pushData, batch, { sleep, logger });
         }
 
-        for (const record of batch.slice(0, delivered)) {
+        for (const record of batch) {
             seen[dedupeKey(record)] = 1;
             counters.pushed += 1;
             counters.byType[record.recordType] = (counters.byType[record.recordType] ?? 0) + 1;
         }
         counters.duplicatesSkipped += duplicates;
         counters.filteredOut += filtered;
-        if (delivered === batch.length) {
-            for (const [stream, count] of taken) {
-                stream.queue.splice(0, count);
-                cursors[stream.dataset].skip += count;
-                if (!stream.queue.length && stream.noMorePages && !failed.some((f) => f.dataset === stream.dataset)) {
-                    cursors[stream.dataset].done = stream.fetchSkip < MAX_RESULT_WINDOW;
-                }
+        for (const [stream, count] of taken) {
+            stream.queue.splice(0, count);
+            cursors[stream.dataset].skip += count;
+            if (!stream.queue.length && stream.noMorePages && !failed.some((f) => f.dataset === stream.dataset)) {
+                cursors[stream.dataset].done = stream.fetchSkip < MAX_RESULT_WINDOW;
             }
         }
-        await persist(state, { force: chargeLimitReached });
-        if (chargeLimitReached) break;
+
+        if (batch.length && isPpe) {
+            try {
+                const result = await charge({ count: batch.length, idempotencyKey: chargeIdempotencyKey(batch, runId) });
+                counters.charged += result?.chargedCount ?? 0;
+                if (result?.eventChargeLimitReached) chargeLimitReached = true;
+            } catch (err) {
+                // The charge may or may not have reached the platform. The records are already
+                // delivered and kept; stop instead of delivering more records we may not bill.
+                chargeError = err.message;
+                logger.warning(`Charging failed after ${batch.length} records were delivered: ${err.message}`);
+            }
+        }
+        await persist(state, { force: chargeLimitReached || Boolean(chargeError) });
+        if (chargeLimitReached || chargeError) break;
     }
     if (remainingItems() <= 0) itemLimitReached = true;
     await persist(state, { force: true });
@@ -270,5 +324,6 @@ export async function runPipeline({
         chargeLimitReached,
         itemLimitReached,
         stoppedEarly,
+        chargeError,
     };
 }

@@ -22,6 +22,13 @@
       "description": "Company names, matched as whole words in order (\"Medtronic\" matches \"Medtronic, Inc.\"). Up to 50.",
       "editor": "stringList"
     },
+    "applicantNamesText": {
+      "title": "Companies (bulk paste)",
+      "type": "string",
+      "description": "Optional. Paste many company names at once: one per line, or separated by semicolons or commas (\"Medtronic, Inc.\" stays one name). Merged with the list above and de-duplicated ignoring case; together up to 50 names of at most 120 characters each.",
+      "editor": "textarea",
+      "maxLength": 8000
+    },
     "productCodes": {
       "title": "FDA product codes",
       "type": "array",

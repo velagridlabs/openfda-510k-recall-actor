@@ -82,7 +82,7 @@
   "views": {
     "overview": {
       "title": "Overview",
-      "description": "All delivered records in one normalized table.",
+      "description": "One clean summary row per record across 510(k) clearances, device recalls and enforcement reports: type, ID, date, company, device, product code, recall class, status and decision or recall reason.",
       "transformation": {
         "fields": [
           "recordType",
@@ -94,7 +94,9 @@
           "recallClass",
           "status",
           "decisionOrReason",
-          "kNumbers"
+          "kNumbers",
+          "advisoryCommittee",
+          "sourceEndpoint"
         ]
       },
       "display": {
@@ -131,34 +133,52 @@
           "kNumbers": {
             "label": "510(k) numbers",
             "format": "array"
+          },
+          "advisoryCommittee": {
+            "label": "Advisory committee"
+          },
+          "sourceEndpoint": {
+            "label": "openFDA endpoint"
           }
         }
       }
     },
-    "clearances_510k": {
-      "title": "510(k) clearances",
-      "description": "Columns for 510(k) records. Sort or filter by Type = 510k.",
+    "class_i_recalls": {
+      "title": "Class I recalls (high severity)",
+      "description": "Severity-first columns for recall and enforcement records: recall class, reason, root cause, firm action, affected quantity, lot codes and distribution. Run with recallClasses = [\"Class I\"] (datasets recall and/or enforcement) to get only the most serious recalls.",
       "transformation": {
         "flatten": [
           "details"
         ],
         "fields": [
+          "recallClass",
           "recordType",
           "recordId",
           "eventDate",
+          "status",
           "companyName",
           "deviceOrProduct",
           "productCode",
-          "status",
-          "advisoryCommittee",
-          "details.clearanceType",
-          "details.decisionCode",
-          "details.dateReceived"
+          "kNumbers",
+          "decisionOrReason",
+          "details.rootCause",
+          "details.action",
+          "details.productQuantity",
+          "details.codeInfo",
+          "details.distributionPattern",
+          "details.voluntaryMandated",
+          "details.datePosted",
+          "details.reportDate",
+          "details.centerClassificationDate",
+          "details.dateTerminated"
         ]
       },
       "display": {
         "component": "table",
         "properties": {
+          "recallClass": {
+            "label": "Recall class"
+          },
           "recordType": {
             "label": "Type"
           },
@@ -169,6 +189,9 @@
             "label": "Event date",
             "format": "date"
           },
+          "status": {
+            "label": "Status"
+          },
           "companyName": {
             "label": "Company"
           },
@@ -178,21 +201,140 @@
           "productCode": {
             "label": "Product code"
           },
+          "kNumbers": {
+            "label": "510(k) numbers",
+            "format": "array"
+          },
+          "decisionOrReason": {
+            "label": "Decision / reason"
+          },
+          "details.rootCause": {
+            "label": "Root cause"
+          },
+          "details.action": {
+            "label": "Firm action"
+          },
+          "details.productQuantity": {
+            "label": "Quantity"
+          },
+          "details.codeInfo": {
+            "label": "Lot / code info"
+          },
+          "details.distributionPattern": {
+            "label": "Distribution"
+          },
+          "details.voluntaryMandated": {
+            "label": "Voluntary / mandated"
+          },
+          "details.datePosted": {
+            "label": "Posted",
+            "format": "date"
+          },
+          "details.reportDate": {
+            "label": "Report date",
+            "format": "date"
+          },
+          "details.centerClassificationDate": {
+            "label": "Classified on",
+            "format": "date"
+          },
+          "details.dateTerminated": {
+            "label": "Terminated",
+            "format": "date"
+          }
+        }
+      }
+    },
+    "clearances_510k": {
+      "title": "510(k) clearances",
+      "description": "Clearance decision and device classification columns for 510(k) records: K-number, decision and decision code, clearance type, received and decision dates, device class, regulation number and review panel. Run with datasets = [\"510k\"] to get only clearances.",
+      "transformation": {
+        "flatten": [
+          "details"
+        ],
+        "fields": [
+          "recordId",
+          "eventDate",
+          "companyName",
+          "deviceOrProduct",
+          "productCode",
+          "status",
+          "decisionOrReason",
+          "details.decisionCode",
+          "details.clearanceType",
+          "details.dateReceived",
+          "details.deviceClass",
+          "details.regulationNumber",
+          "details.genericDeviceName",
+          "advisoryCommittee",
+          "details.reviewAdvisoryCommittee",
+          "details.thirdPartyReview",
+          "details.expeditedReview",
+          "details.statementOrSummary",
+          "recordType"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "recordId": {
+            "label": "510(k) number"
+          },
+          "eventDate": {
+            "label": "Decision date",
+            "format": "date"
+          },
+          "companyName": {
+            "label": "Applicant"
+          },
+          "deviceOrProduct": {
+            "label": "Device / product"
+          },
+          "productCode": {
+            "label": "Product code"
+          },
           "status": {
-            "label": "Status"
+            "label": "Decision"
           },
-          "advisoryCommittee": {
-            "label": "Advisory committee"
-          },
-          "details.clearanceType": {
-            "label": "Clearance type"
+          "decisionOrReason": {
+            "label": "Decision description"
           },
           "details.decisionCode": {
             "label": "Decision code"
           },
+          "details.clearanceType": {
+            "label": "Clearance type"
+          },
           "details.dateReceived": {
             "label": "Date received",
             "format": "date"
+          },
+          "details.deviceClass": {
+            "label": "Device class"
+          },
+          "details.regulationNumber": {
+            "label": "Regulation number"
+          },
+          "details.genericDeviceName": {
+            "label": "Generic device name"
+          },
+          "advisoryCommittee": {
+            "label": "Advisory committee"
+          },
+          "details.reviewAdvisoryCommittee": {
+            "label": "Review panel"
+          },
+          "details.thirdPartyReview": {
+            "label": "Third-party review"
+          },
+          "details.expeditedReview": {
+            "label": "Expedited review"
+          },
+          "details.statementOrSummary": {
+            "label": "Statement / summary"
+          },
+          "recordType": {
+            "label": "Type"
           }
         }
       }

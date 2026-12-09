@@ -21,6 +21,27 @@ export function createStatePersister(state, setValue, { intervalMs = PERSIST_INT
     };
 }
 
+/**
+ * The KV `OUTPUT` summary. `charged` is the exact count of the Actor's own custom event from the
+ * charging manager (it survives migrations); synthetic `apify-*` events are never merged in.
+ */
+export function buildSummary({ totals, isPpe, chargingManager, skipped = [], client, startedAt, now = Date.now }) {
+    const { chargeError, ...rest } = totals;
+    return {
+        actor: 'openfda-510k-recall-actor',
+        vendor: 'VelaGrid Labs',
+        chargeEvent: CHARGE_EVENT_NAME,
+        ...rest,
+        charged: isPpe ? chargingManager.getChargedEventCount(CHARGE_EVENT_NAME) : 0,
+        chargeError: chargeError ?? null,
+        skippedDatasets: skipped,
+        openFdaRequests: client?.stats?.requests ?? 0,
+        retries: client?.stats?.retries ?? 0,
+        elapsedMs: now() - startedAt,
+        finishedAt: new Date(now()).toISOString(),
+    };
+}
+
 async function loadDeliveredKeys() {
     const dataset = await Actor.openDataset();
     const items = [];
@@ -87,28 +108,27 @@ export async function main() {
         client,
         isPpe,
         getRemainingBudget: () => chargingManager.calculateMaxEventChargeCountWithinLimit(CHARGE_EVENT_NAME),
-        // pushData with an event name writes and charges in one SDK call.
-        pushData: (records) => (isPpe ? Actor.pushData(records, CHARGE_EVENT_NAME) : Actor.pushData(records)),
+        // Write and charge are separate calls: records are written (with retry) before they are
+        // charged, and each charge carries an idempotency key.
+        pushData: (records) => Actor.pushData(records),
+        charge: ({ count, idempotencyKey }) => Actor.charge({ eventName: CHARGE_EVENT_NAME, count, idempotencyKey }),
+        runId: Actor.getEnv().actorRunId ?? 'local',
         persist: (_state, opts) => persist(opts),
         shouldStop: () => aborting,
         logger: log,
     });
 
-    const summary = {
-        actor: 'openfda-510k-recall-actor',
-        vendor: 'VelaGrid Labs',
-        chargeEvent: CHARGE_EVENT_NAME,
-        ...totals,
-        // The platform's own count survives migrations, unlike the in-memory tally.
-        charged: isPpe ? chargingManager.getChargedEventCount(CHARGE_EVENT_NAME) : 0,
-        skippedDatasets: skipped,
-        openFdaRequests: client.stats.requests,
-        retries: client.stats.retries,
-        elapsedMs: Date.now() - startedAt,
-        finishedAt: new Date().toISOString(),
-    };
+    const summary = buildSummary({
+        totals, isPpe, chargingManager, skipped, client, startedAt,
+    });
     await Actor.setValue('OUTPUT', summary);
     log.info('Run finished', summary);
+
+    if (totals.chargeError) {
+        await Actor.fail(`Billing failed after ${totals.pushed} records were delivered; the delivered records `
+            + 'are kept in the dataset and the run stopped to avoid unbilled deliveries. Please retry later.');
+        return;
+    }
 
     const failedNames = totals.failedDatasets.map((f) => f.dataset).join(', ');
     if (failedNames && totals.pushed === 0) {

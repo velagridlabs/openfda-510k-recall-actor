@@ -13,6 +13,7 @@ export const LIMITS = Object.freeze({
     productCodes: 100,
     kNumbers: 200,
     applicantLength: 120,
+    applicantNamesTextLength: 8000,
     searchQueryLength: 100,
     maxItemsDefault: 100,
     maxItemsMax: 25_000,
@@ -75,6 +76,69 @@ function parseDate(raw, name) {
     return text;
 }
 
+/** Legal-form suffixes that follow a comma inside one company name ("Medtronic, Inc.", "Acme, Pty Ltd"). */
+const SUFFIX_WORD = String.raw`(?:inc|incorporated|corp|corporation|co|company|llc|l\.l\.c|ltd|limited|lp|l\.p|llp|plc|gmbh|ag|kg|sa|s\.a|sas|spa|s\.p\.a|srl|s\.r\.l|bv|b\.v|nv|n\.v|ab|as|a\/s|oy|kk|k\.k|pty|pte|ulc|sl|s\.l)\.?`;
+const COMPANY_SUFFIX_RE = new RegExp(`^${SUFFIX_WORD}(?:\\s+${SUFFIX_WORD})*$`, 'i');
+/** C0/C1 control characters other than tab, CR and LF, plus bidi overrides and zero-width marks. */
+const HOSTILE_CHARS_RE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/;
+
+/**
+ * Bulk company names pasted as text: one per line, or separated by ";" or ",".
+ * A comma followed by a legal-form suffix stays inside the name, so "Medtronic, Inc." is one
+ * company, not "Medtronic" plus a match-everything "Inc.".
+ */
+export function splitApplicantNamesText(value) {
+    if (value === undefined || value === null) return [];
+    if (typeof value !== 'string') throw new InputError('"applicantNamesText" must be a string.');
+    if (value.length > LIMITS.applicantNamesTextLength) {
+        throw new InputError(`"applicantNamesText" must be at most ${LIMITS.applicantNamesTextLength} characters.`);
+    }
+    if (HOSTILE_CHARS_RE.test(value)) {
+        throw new InputError('"applicantNamesText" contains control or invisible formatting characters.');
+    }
+    if (!value.trim()) return [];
+    const names = [];
+    for (const segment of value.split(/[\r\n;]+/)) {
+        const parts = segment.split(',').map((part) => part.replace(/\s+/g, ' ').trim());
+        for (const part of parts) {
+            if (!part) continue;
+            if (COMPANY_SUFFIX_RE.test(part)) {
+                // On its own a suffix would match nearly every company and widen a billed query.
+                if (!names.length || names.at(-1).segment !== segment) {
+                    throw new InputError(`"applicantNamesText": ${quote(part)} is a legal-form suffix, not a company name.`);
+                }
+                names.at(-1).name += `, ${part}`;
+            } else {
+                names.push({ name: part, segment });
+            }
+        }
+    }
+    const out = names.map((n) => n.name);
+    if (!out.length) {
+        throw new InputError('"applicantNamesText" contains only separators. Remove it to run without this filter.');
+    }
+    if (out.length > LIMITS.applicants) {
+        throw new InputError(`"applicantNamesText" accepts at most ${LIMITS.applicants} company names.`);
+    }
+    for (const name of out) {
+        if (name.length > LIMITS.applicantLength) {
+            throw new InputError(`"applicantNamesText" names must be at most ${LIMITS.applicantLength} characters: ${quote(name)}.`);
+        }
+    }
+    return out;
+}
+
+/** Keep the first spelling of each value, comparing without regard to case. */
+function uniqueIgnoreCase(values) {
+    const seen = new Set();
+    return values.filter((value) => {
+        const key = value.toLowerCase();
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+    });
+}
+
 function unique(values) {
     return [...new Set(values)];
 }
@@ -100,10 +164,16 @@ export function parseInput(raw = {}) {
         return term;
     };
 
-    const applicants = unique(
-        stringList(raw, 'applicants', { max: LIMITS.applicants, maxLength: LIMITS.applicantLength })
+    // applicants[] and the bulk applicantNamesText are merged; together they share the 50-name cap.
+    const applicants = uniqueIgnoreCase([
+        ...stringList(raw, 'applicants', { max: LIMITS.applicants, maxLength: LIMITS.applicantLength })
             .map((v) => clean(v, 'applicants')),
-    );
+        ...splitApplicantNamesText(raw.applicantNamesText).map((v) => clean(v, 'applicantNamesText')),
+    ]);
+    if (applicants.length > LIMITS.applicants) {
+        throw new InputError(`"applicants" and "applicantNamesText" together accept at most ${LIMITS.applicants} `
+            + `distinct company names (got ${applicants.length}).`);
+    }
 
     const productCodes = unique(
         stringList(raw, 'productCodes', { max: LIMITS.productCodes, maxLength: 10 }).map((v) => {

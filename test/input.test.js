@@ -81,3 +81,55 @@ test('changed search terms are reported', () => {
     assert.deepEqual(parsed.applicants, ['Drager']);
     assert.equal(parsed.notes.length, 1);
 });
+
+test('applicantNamesText splits on newlines, semicolons and commas and trims whitespace', () => {
+    const parsed = parseInput({ applicantNamesText: '  Medtronic \n\nAbbott;Baxter ,  Boston   Scientific\r\nStryker\t\n' });
+    assert.deepEqual(parsed.applicants, ['Medtronic', 'Abbott', 'Baxter', 'Boston Scientific', 'Stryker']);
+});
+
+test('applicantNamesText keeps legal-form suffixes inside one company name', () => {
+    assert.deepEqual(
+        parseInput({ applicantNamesText: 'Medtronic, Inc., Abbott\nSamsung Medison Co., Ltd.\nAcme, Pty Ltd' }).applicants,
+        ['Medtronic, Inc.', 'Abbott', 'Samsung Medison Co., Ltd.', 'Acme, Pty Ltd'],
+    );
+    rejects({ applicantNamesText: 'Inc., Medtronic' }, /legal-form suffix/);
+    rejects({ applicantNamesText: 'Medtronic\nLLC' }, /legal-form suffix/);
+});
+
+test('applicantNamesText merges with applicants[] and dedupes ignoring case', () => {
+    const parsed = parseInput({ applicants: ['Medtronic', 'ABBOTT'], applicantNamesText: 'medtronic\nAbbott\nBaxter\nBAXTER' });
+    assert.deepEqual(parsed.applicants, ['Medtronic', 'ABBOTT', 'Baxter']);
+    assert.deepEqual(parseInput({ applicants: ['Dräger', 'DRAGER'] }).applicants, ['Drager']);
+});
+
+test('applicantNamesText is optional and backward compatible', () => {
+    for (const absent of [undefined, null, '', '   \n\t ']) {
+        assert.deepEqual(parseInput({ applicants: ['Medtronic'], applicantNamesText: absent }).applicants, ['Medtronic']);
+    }
+    assert.deepEqual(parseInput({ applicantNamesText: null }).applicants, []);
+    assert.deepEqual(parseInput({ applicants: ['Medtronic', 'Abbott'] }).applicants, ['Medtronic', 'Abbott']);
+});
+
+test('applicantNamesText bounds and hostile input are rejected cleanly', () => {
+    rejects({ applicantNamesText: 42 }, /must be a string/);
+    rejects({ applicantNamesText: ['Medtronic'] }, /must be a string/);
+    rejects({ applicantNamesText: ',;\n , ;' }, /only separators/);
+    rejects({ applicantNamesText: 'x'.repeat(8001) }, /at most 8000 characters/);
+    rejects({ applicantNamesText: `ok\n${'x'.repeat(121)}` }, /at most 120 characters/);
+    rejects({ applicantNamesText: Array.from({ length: 51 }, (_, i) => `Company ${i}`).join('\n') }, /at most 50 company names/);
+    rejects({
+        applicants: Array.from({ length: 30 }, (_, i) => `A${i}`),
+        applicantNamesText: Array.from({ length: 21 }, (_, i) => `B${i}`).join('\n'),
+    }, /together accept at most 50/);
+    rejects({ applicantNamesText: 'Medtronic\u0000' }, /control or invisible/);
+    rejects({ applicantNamesText: 'Med\u202Etronic' }, /control or invisible/);
+    rejects({ applicantNamesText: 'Med\u200Btronic' }, /control or invisible/);
+    rejects({ applicantNamesText: '"\\*?\n&&&' }, /no searchable/);
+});
+
+test('applicantNamesText cannot inject query syntax', () => {
+    const parsed = parseInput({ applicantNamesText: 'Acme" OR applicant:*\nFoo) AND (bar' });
+    for (const term of parsed.applicants) assert.doesNotMatch(term, /["*:]/);
+    assert.deepEqual(parsed.applicants, ['Acme OR applicant', 'Foo) AND (bar']);
+    assert.ok(parsed.notes.some((n) => n.startsWith('applicantNamesText:')));
+});
