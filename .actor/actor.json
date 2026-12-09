@@ -2,7 +2,7 @@
   "actorSpecification": 1,
   "name": "openfda-510k-recall-actor",
   "title": "openFDA 510(k) Clearances & Medical Device Recall Monitor",
-  "description": "Search FDA 510(k) clearances, medical device recalls and enforcement reports by company, product code, K-number, recall class, date or keyword. Normalized records from the official openFDA API. By VelaGrid Labs.",
+  "description": "Zero-maintenance FDA medical device intelligence pipeline: 510(k) clearances, Class I-III recalls, and enforcement reports unified into one auditable schema for workflows, bulk watchlists, and MCP agents. By VelaGrid Labs.",
   "version": "1.0",
   "buildTag": "latest",
   "input": "./input_schema.json",

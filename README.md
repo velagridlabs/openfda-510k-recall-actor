@@ -1,14 +1,13 @@
 # openFDA 510(k) Clearances & Medical Device Recall Monitor
 
-**Search FDA 510(k) clearances, medical device recalls and enforcement reports in one normalized format, by [VelaGrid Labs](https://velagridlabs.com).**
+**Unified, zero-maintenance FDA medical device intelligence pipeline — 510(k) clearances, Class I–III recalls, and enforcement reports normalized for workflows and AI agents, by [VelaGrid Labs](https://velagridlabs.com).**
 
-Filter by company, product code, 510(k) number, recall class, date or keyword and get clean JSON, CSV or Excel. Data is read live from the official [openFDA](https://open.fda.gov) device API. No browser, no proxies, no FDA login.
+Connect in 30 seconds via scheduled runs, webhooks, REST API, n8n/Make, or MCP and export clean JSON, CSV, or Excel. Grounded directly in authoritative U.S. FDA regulatory registries for auditable compliance data with zero LLM hallucinations — without building or maintaining pagination, rate-limit backoff, or cross-dataset joins yourself.
 
-- ✅ **Three FDA device sources, one schema:** 510(k) clearances, device recalls and enforcement reports share the same top-level fields.
-- ✅ **Recall class included:** Class I/II/III is joined onto recalls from the enforcement report, so you can watch only the most serious recalls.
-- ✅ **Pay only for records delivered:** $0.002 per record. Empty searches, invalid input and upstream errors cost $0.
-- ✅ **Paste a whole watch list:** drop 50 competitor or supplier names into one text box.
-- ✅ **Agent-ready:** clean dataset views and a one-line [MCP](#use-with-ai-agents-mcp) config for Claude, Cursor and other MCP clients.
+- ✅ **Three FDA device registries, one normalized schema:** 510(k) clearances, device recalls, and enforcement reports share consistent top-level fields ready for BI, spreadsheets, and automations.
+- ✅ **Zero-maintenance cross-dataset joins:** Recall severity (`Class I` / `II` / `III`) is automatically joined from FDA enforcement reports onto device recalls, with pagination, retries, and rate-limit handling managed for you.
+- ✅ **Bulk watchlists at predictable per-record pricing:** Paste up to 50 competitor or supplier names in one run at $0.002/record; empty searches, invalid input, and upstream errors cost $0.
+- ✅ **Workflow & AI-agent ready:** Pre-built dataset views (`overview`, `class_i_recalls`, `clearances_510k`), scheduled runs, webhooks, and one-line [MCP](#use-with-ai-agents-mcp) integration for Claude, Cursor, and autonomous agents.
 
 **Links:** [Apify Store](https://apify.com/velagrid/openfda-510k-recall-actor) · [Source on GitHub](https://github.com/velagridlabs/openfda-510k-recall-actor) · [VelaGrid Labs](https://velagridlabs.com)
 

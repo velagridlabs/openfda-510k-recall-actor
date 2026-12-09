@@ -1,9 +1,9 @@
 {
   "name": "openfda-510k-recall-actor",
   "title": "openFDA 510(k) Clearances & Medical Device Recall Monitor",
-  "description": "Search FDA 510(k) clearances, medical device recalls and enforcement reports by company, product code, K-number, recall class, date or keyword. Normalized JSON from the official openFDA API. You pay only for records delivered.",
-  "seoTitle": "FDA 510(k) Clearance & Device Recall API",
-  "seoDescription": "Monitor FDA 510(k) clearances and medical device recalls by company, product code or K-number, with recall class, from the official openFDA API.",
+  "description": "Zero-maintenance FDA medical device intelligence pipeline: 510(k) clearances, Class I-III recalls, and enforcement reports unified into one auditable schema for workflows, bulk watchlists, and MCP agents. Pay only for delivered records ($2/1k; empty/failed runs free).",
+  "seoTitle": "FDA 510(k) Clearance & Medical Device Recall Pipeline & MCP",
+  "seoDescription": "Unified, zero-maintenance FDA 510(k) clearances, Class I-III device recalls & enforcement pipeline for workflows and AI agents. $2/1k records, $0 on empty runs.",
   "categories": ["BUSINESS", "AUTOMATION", "DEVELOPER_TOOLS"],
   "github_repo": "velagridlabs/openfda-510k-recall-actor",
   "ppe_event": {
