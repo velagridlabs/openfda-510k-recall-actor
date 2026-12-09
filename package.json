@@ -1,0 +1,23 @@
+{
+  "name": "openfda-510k-recall-actor",
+  "version": "1.0.0",
+  "description": "openFDA 510(k) Clearances & Medical Device Recall Monitor by VelaGrid Labs — normalized FDA 510(k), device recall and enforcement records with pay-per-event billing.",
+  "type": "module",
+  "main": "src/main.js",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test test/*.test.js"
+  },
+  "author": "VelaGrid Labs",
+  "license": "ISC",
+  "dependencies": {
+    "apify": "^3.8.0"
+  },
+  "overrides": {
+    "basic-ftp": "^6.2.6",
+    "minimatch": "^11.0.12"
+  }
+}

@@ -1,0 +1,84 @@
+{
+  "title": "openFDA 510(k) & Medical Device Recall Monitor Input",
+  "description": "All filters are optional; with none you get the newest records. Different filters are combined with AND, values inside one filter with OR. You are billed only for records delivered.",
+  "type": "object",
+  "schemaVersion": 1,
+  "properties": {
+    "datasets": {
+      "title": "Datasets",
+      "type": "array",
+      "description": "openFDA device endpoints to search. A dataset that cannot apply one of your filters is skipped (see each filter).",
+      "editor": "select",
+      "items": {
+        "type": "string",
+        "enum": ["510k", "recall", "enforcement"],
+        "enumTitles": ["510(k) clearances", "Device recalls", "Enforcement reports"]
+      },
+      "default": ["510k", "recall"]
+    },
+    "applicants": {
+      "title": "Companies (applicant / recalling firm)",
+      "type": "array",
+      "description": "Company names, matched as whole words in order (\"Medtronic\" matches \"Medtronic, Inc.\"). Up to 50.",
+      "editor": "stringList"
+    },
+    "productCodes": {
+      "title": "FDA product codes",
+      "type": "array",
+      "description": "3-character product codes such as FPA or DXY. Up to 100. Enforcement reports have no product code and are skipped.",
+      "editor": "stringList"
+    },
+    "kNumbers": {
+      "title": "510(k) numbers",
+      "type": "array",
+      "description": "Numbers such as K240001 or DEN180001. Up to 200. Enforcement reports have no 510(k) number and are skipped.",
+      "editor": "stringList"
+    },
+    "recallClasses": {
+      "title": "Recall classes",
+      "type": "array",
+      "description": "Class I is the most serious. Applies to recalls and enforcement reports; 510(k) clearances are skipped.",
+      "editor": "select",
+      "items": {
+        "type": "string",
+        "enum": ["Class I", "Class II", "Class III"],
+        "enumTitles": ["Class I (most serious)", "Class II", "Class III"]
+      }
+    },
+    "dateFrom": {
+      "title": "Date from",
+      "type": "string",
+      "description": "YYYY-MM-DD, inclusive. 510(k): decision date. Recalls and enforcement: recall initiation date (publication follows weeks later).",
+      "editor": "datepicker"
+    },
+    "dateTo": {
+      "title": "Date to",
+      "type": "string",
+      "description": "YYYY-MM-DD, inclusive.",
+      "editor": "datepicker"
+    },
+    "searchQuery": {
+      "title": "Keyword or phrase",
+      "type": "string",
+      "description": "Phrase searched in the device name (510k) or in the product description and recall reason (recalls). Query operators and wildcards are not interpreted.",
+      "editor": "textfield",
+      "maxLength": 100
+    },
+    "maxItems": {
+      "title": "Max records",
+      "type": "integer",
+      "description": "Maximum records delivered (and billed), shared in turn between the selected datasets.",
+      "default": 100,
+      "minimum": 1,
+      "maximum": 25000
+    },
+    "maxConcurrency": {
+      "title": "Max concurrency",
+      "type": "integer",
+      "description": "Parallel requests to api.fda.gov.",
+      "default": 2,
+      "minimum": 1,
+      "maximum": 5
+    }
+  }
+}

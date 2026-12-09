@@ -1,0 +1,276 @@
+{
+  "actorSpecification": 1,
+  "fields": {
+    "type": "object",
+    "properties": {
+      "recordType": {
+        "type": "string",
+        "enum": [
+          "510k",
+          "recall",
+          "enforcement"
+        ]
+      },
+      "recordId": {
+        "type": "string"
+      },
+      "companyName": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "deviceOrProduct": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "productCode": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "kNumbers": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "recallClass": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "status": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "eventDate": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "decisionOrReason": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "advisoryCommittee": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "sourceEndpoint": {
+        "type": "string"
+      },
+      "fetchedAt": {
+        "type": "string"
+      },
+      "details": {
+        "type": "object"
+      }
+    }
+  },
+  "views": {
+    "overview": {
+      "title": "Overview",
+      "description": "All delivered records in one normalized table.",
+      "transformation": {
+        "fields": [
+          "recordType",
+          "recordId",
+          "eventDate",
+          "companyName",
+          "deviceOrProduct",
+          "productCode",
+          "recallClass",
+          "status",
+          "decisionOrReason",
+          "kNumbers"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "recordType": {
+            "label": "Type"
+          },
+          "recordId": {
+            "label": "Record ID"
+          },
+          "eventDate": {
+            "label": "Event date",
+            "format": "date"
+          },
+          "companyName": {
+            "label": "Company"
+          },
+          "deviceOrProduct": {
+            "label": "Device / product"
+          },
+          "productCode": {
+            "label": "Product code"
+          },
+          "recallClass": {
+            "label": "Recall class"
+          },
+          "status": {
+            "label": "Status"
+          },
+          "decisionOrReason": {
+            "label": "Decision / reason"
+          },
+          "kNumbers": {
+            "label": "510(k) numbers",
+            "format": "array"
+          }
+        }
+      }
+    },
+    "clearances_510k": {
+      "title": "510(k) clearances",
+      "description": "Columns for 510(k) records. Sort or filter by Type = 510k.",
+      "transformation": {
+        "flatten": [
+          "details"
+        ],
+        "fields": [
+          "recordType",
+          "recordId",
+          "eventDate",
+          "companyName",
+          "deviceOrProduct",
+          "productCode",
+          "status",
+          "advisoryCommittee",
+          "details.clearanceType",
+          "details.decisionCode",
+          "details.dateReceived"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "recordType": {
+            "label": "Type"
+          },
+          "recordId": {
+            "label": "Record ID"
+          },
+          "eventDate": {
+            "label": "Event date",
+            "format": "date"
+          },
+          "companyName": {
+            "label": "Company"
+          },
+          "deviceOrProduct": {
+            "label": "Device / product"
+          },
+          "productCode": {
+            "label": "Product code"
+          },
+          "status": {
+            "label": "Status"
+          },
+          "advisoryCommittee": {
+            "label": "Advisory committee"
+          },
+          "details.clearanceType": {
+            "label": "Clearance type"
+          },
+          "details.decisionCode": {
+            "label": "Decision code"
+          },
+          "details.dateReceived": {
+            "label": "Date received",
+            "format": "date"
+          }
+        }
+      }
+    },
+    "recalls_enforcement": {
+      "title": "Recalls & enforcement",
+      "description": "Columns for recall and enforcement records. Sort or filter by Type.",
+      "transformation": {
+        "flatten": [
+          "details"
+        ],
+        "fields": [
+          "recordType",
+          "recordId",
+          "eventDate",
+          "recallClass",
+          "status",
+          "companyName",
+          "deviceOrProduct",
+          "decisionOrReason",
+          "kNumbers",
+          "details.rootCause",
+          "details.action",
+          "details.productQuantity",
+          "details.distributionPattern",
+          "details.reportDate"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "recordType": {
+            "label": "Type"
+          },
+          "recordId": {
+            "label": "Record ID"
+          },
+          "eventDate": {
+            "label": "Event date",
+            "format": "date"
+          },
+          "recallClass": {
+            "label": "Recall class"
+          },
+          "status": {
+            "label": "Status"
+          },
+          "companyName": {
+            "label": "Company"
+          },
+          "deviceOrProduct": {
+            "label": "Device / product"
+          },
+          "decisionOrReason": {
+            "label": "Decision / reason"
+          },
+          "kNumbers": {
+            "label": "510(k) numbers",
+            "format": "array"
+          },
+          "details.rootCause": {
+            "label": "Root cause"
+          },
+          "details.action": {
+            "label": "Firm action"
+          },
+          "details.productQuantity": {
+            "label": "Quantity"
+          },
+          "details.distributionPattern": {
+            "label": "Distribution"
+          },
+          "details.reportDate": {
+            "label": "Report date",
+            "format": "date"
+          }
+        }
+      }
+    }
+  }
+}
