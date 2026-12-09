@@ -1,0 +1,20 @@
+{
+  "$schema": "https://apify.com/schemas/v1/output.ide.json",
+  "actorOutputSchemaVersion": 1,
+  "title": "openFDA 510(k) Clearances & Medical Device Recall Monitor Output",
+  "description": "Normalized FDA 510(k) clearances, medical device recalls, and enforcement reports stored in the default dataset, plus a JSON run summary in the default key-value store.",
+  "properties": {
+    "overview": {
+      "type": "string",
+      "title": "FDA Device Records",
+      "description": "Default dataset items containing normalized 510(k) clearance, device recall, and enforcement report records.",
+      "template": "{{links.apiDefaultDatasetUrl}}/items?view=overview"
+    },
+    "summary": {
+      "type": "string",
+      "title": "Run Summary",
+      "description": "JSON summary of the Actor run (delivered/charged counts, per-dataset status, warnings, and budget status) stored under OUTPUT in the default key-value store.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/OUTPUT"
+    }
+  }
+}

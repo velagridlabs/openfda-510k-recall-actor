@@ -142,7 +142,7 @@ Connect through the [Apify MCP server](https://mcp.apify.com) from Claude, Curso
 {
   "mcpServers": {
     "apify": {
-      "url": "https://mcp.apify.com/?actors=keratinous_molecule_o2d/openfda-510k-recall-actor",
+      "url": "https://mcp.apify.com/?actors=velagrid/openfda-510k-recall-actor",
       "headers": { "Authorization": "Bearer YOUR_APIFY_API_TOKEN" }
     }
   }
