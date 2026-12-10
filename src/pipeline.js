@@ -9,7 +9,12 @@
  *  - a charge error after a successful write keeps the delivered records and stops the run cleanly;
  *  - the remaining budget is checked before every push, so nothing is pushed or fetched beyond it;
  *  - a dataset cursor advances only after its records were written;
- *  - progress can be rebuilt from the dataset, so a stale RUN_STATE cannot cause a duplicate.
+ *  - progress can be rebuilt from the dataset, so a stale RUN_STATE cannot cause a duplicate;
+ *  - crash safety (T-036): every billable batch is announced in RUN_STATE (`pending`) and persisted
+ *    BEFORE it is written, and RUN_STATE is persisted again right after its charge. Batches are
+ *    serialized, so after a kill at most one batch is unconfirmed; the next run segment settles it
+ *    against the dataset and the platform's charged count (see settlePendingBatch), so a resurrect
+ *    never charges or writes a record twice and never leaves a delivered record unbilled.
  */
 import { createHash } from 'node:crypto';
 import { MAX_RESULT_WINDOW, UpstreamError } from './client.js';
@@ -17,6 +22,7 @@ import {
     buildClassLookupSearch, buildSearch, isSafeRecallNumber, sortFor,
 } from './queries.js';
 import { dedupeKey, normalizeRecord, text } from './normalize.js';
+import { settlePendingCommit } from './run_state.js';
 
 export const CHARGE_EVENT_NAME = 'fda-record-delivered';
 export const PAGE_SIZE = 500;
@@ -43,8 +49,13 @@ export function isTransientStorageError(err) {
  * same key, so the platform ignores a repeated charge for them within the run.
  */
 export function chargeIdempotencyKey(records, runId = 'local') {
-    const digest = createHash('sha256').update(records.map(dedupeKey).sort().join('\n')).digest('hex').slice(0, 32);
-    return `${runId}-${CHARGE_EVENT_NAME}-${records.length}-${digest}`;
+    return chargeIdempotencyKeyForKeys(records.map(dedupeKey), runId);
+}
+
+/** Same key, from the records' dedupe keys (what RUN_STATE keeps for an unconfirmed batch). */
+export function chargeIdempotencyKeyForKeys(keys, runId = 'local') {
+    const digest = createHash('sha256').update([...keys].sort().join('\n')).digest('hex').slice(0, 32);
+    return `${runId}-${CHARGE_EVENT_NAME}-${keys.length}-${digest}`;
 }
 
 /** Write with bounded, jittered exponential backoff on transient errors. */
@@ -70,7 +81,50 @@ export function initState(state) {
     target.counters ??= {};
     for (const name of ['pushed', 'charged', 'duplicatesSkipped', 'filteredOut']) target.counters[name] ??= 0;
     target.counters.byType ??= {};
+    target.pending ??= null;
     return target;
+}
+
+/**
+ * Settle the batch that was between "announced" and "charge confirmed" when the previous run
+ * segment died. Its records are already marked delivered by reconcileState() if they reached the
+ * dataset; here they are billed exactly once (see settlePendingCommit).
+ *
+ * @param {{
+ *   state: any,
+ *   deliveredKeys: Set<string>,
+ *   isPpe: boolean,
+ *   charge: (opts: { count: number, idempotencyKey: string }) => Promise<any>,
+ *   platformChargedCount: number | null,
+ *   persist: () => Promise<unknown>,
+ *   runId?: string,
+ *   logger?: { info: Function, warning: Function },
+ * }} options
+ */
+export async function settlePendingBatch({
+    state, deliveredKeys, isPpe, charge, platformChargedCount, persist, runId = 'local', logger,
+}) {
+    initState(state);
+    const { pending } = state;
+    if (!pending) return { outcome: 'none', chargedCount: 0, eventChargeLimitReached: false };
+    const landed = pending.keys.filter((key) => deliveredKeys.has(key));
+    const unconfirmedCharges = Number.isFinite(platformChargedCount)
+        ? platformChargedCount - state.counters.charged
+        : 0;
+    const result = await settlePendingCommit({
+        pending,
+        landedCount: landed.length,
+        unconfirmedCharges,
+        isPpe,
+        charge,
+        partialIdempotencyKey: chargeIdempotencyKeyForKeys(landed, runId),
+    });
+    state.counters.charged += result.chargedCount;
+    state.pending = null;
+    await persist();
+    logger?.info(`Resumed batch of ${pending.keys.length} records from the previous run segment: ${landed.length} were `
+        + `delivered (${result.outcome.replace('_', ' ')}${result.chargedCount ? `, ${result.chargedCount} billed once` : ''}).`);
+    return result;
 }
 
 /** Re-apply rows already in the dataset (written after the last RUN_STATE save). */
@@ -125,8 +179,11 @@ export async function runPipeline({
     sleep = defaultSleep,
     persist = async () => {},
     shouldStop = () => false,
+    control = null,
+    track = (promise) => promise,
     logger = { info: () => {}, warning: () => {} },
     now = () => new Date().toISOString(),
+    progress = {},
 }) {
     initState(state);
     const fingerprint = queryFingerprint(input, datasets);
@@ -150,6 +207,8 @@ export async function runPipeline({
     });
     const failed = [];
     const truncated = [];
+    // Live view for the OUTPUT summary, which may be written by a shutdown handler mid-run.
+    Object.assign(progress, { failedDatasets: failed, truncatedDatasets: truncated, streams });
     let chargeLimitReached = false;
     let itemLimitReached = false;
     let stoppedEarly = false;
@@ -219,8 +278,13 @@ export async function runPipeline({
     }
 
     let turn = 0;
+    const stopRequested = () => shouldStop() || Boolean(control?.stopped);
+    // RUN_STATE must be durable after every charge; a failed write is retried by the next one.
+    const persistSafe = () => Promise.resolve(persist(state)).catch((err) => {
+        logger.warning(`Could not save RUN_STATE: ${err?.message ?? err}`);
+    });
     for (;;) {
-        if (shouldStop()) {
+        if (stopRequested()) {
             stoppedEarly = true;
             break;
         }
@@ -270,44 +334,65 @@ export async function runPipeline({
             }
         }
 
-        if (batch.length) {
-            // Write first: a record is never billed unless it is in the dataset. An exhausted or
-            // permanent write error propagates with nothing charged and nothing marked delivered.
-            await pushWithRetry(pushData, batch, { sleep, logger });
+        if (control?.hardStopped) {
+            // Shutdown in progress: nothing of this batch is written or billed; a resume refetches it.
+            stoppedEarly = true;
+            break;
         }
 
-        for (const record of batch) {
-            seen[dedupeKey(record)] = 1;
-            counters.pushed += 1;
-            counters.byType[record.recordType] = (counters.byType[record.recordType] ?? 0) + 1;
-        }
-        counters.duplicatesSkipped += duplicates;
-        counters.filteredOut += filtered;
-        for (const [stream, count] of taken) {
-            stream.queue.splice(0, count);
-            cursors[stream.dataset].skip += count;
-            if (!stream.queue.length && stream.noMorePages && !failed.some((f) => f.dataset === stream.dataset)) {
-                cursors[stream.dataset].done = stream.fetchSkip < MAX_RESULT_WINDOW;
+        // Write, charge and persist run to completion once entered (a shutdown handler drains it).
+        await track((async () => {
+            const keys = batch.map(dedupeKey);
+            const idempotencyKey = chargeIdempotencyKeyForKeys(keys, runId);
+            if (batch.length && isPpe) {
+                // Write-ahead: announce the batch durably before writing it. A failure here throws
+                // with nothing written or charged.
+                state.pending = { keys, idempotencyKey };
+                await persist(state);
             }
-        }
+            if (batch.length) {
+                // Write first: a record is never billed unless it is in the dataset. An exhausted or
+                // permanent write error propagates with nothing charged and nothing marked delivered
+                // (the announced batch is settled against the dataset on resume).
+                await pushWithRetry(pushData, batch, { sleep, logger });
+            }
 
-        if (batch.length && isPpe) {
-            try {
-                const result = await charge({ count: batch.length, idempotencyKey: chargeIdempotencyKey(batch, runId) });
-                counters.charged += result?.chargedCount ?? 0;
-                if (result?.eventChargeLimitReached) chargeLimitReached = true;
-            } catch (err) {
-                // The charge may or may not have reached the platform. The records are already
-                // delivered and kept; stop instead of delivering more records we may not bill.
-                chargeError = err.message;
-                logger.warning(`Charging failed after ${batch.length} records were delivered: ${err.message}`);
+            for (const record of batch) {
+                seen[dedupeKey(record)] = 1;
+                counters.pushed += 1;
+                counters.byType[record.recordType] = (counters.byType[record.recordType] ?? 0) + 1;
             }
-        }
-        await persist(state, { force: chargeLimitReached || Boolean(chargeError) });
+            counters.duplicatesSkipped += duplicates;
+            counters.filteredOut += filtered;
+            for (const [stream, count] of taken) {
+                stream.queue.splice(0, count);
+                cursors[stream.dataset].skip += count;
+                if (!stream.queue.length && stream.noMorePages && !failed.some((f) => f.dataset === stream.dataset)) {
+                    cursors[stream.dataset].done = stream.fetchSkip < MAX_RESULT_WINDOW;
+                }
+            }
+
+            if (batch.length && isPpe) {
+                try {
+                    const result = await charge({ count: batch.length, idempotencyKey });
+                    counters.charged += result?.chargedCount ?? 0;
+                    state.pending = null;
+                    if (result?.eventChargeLimitReached) chargeLimitReached = true;
+                } catch (err) {
+                    // The charge may or may not have reached the platform. The records are already
+                    // delivered and kept; the batch stays pending so a resume settles it with the same
+                    // idempotency key. Stop instead of delivering more records we may not bill.
+                    chargeError = err.message;
+                    logger.warning(`Charging failed after ${batch.length} records were delivered: ${err.message}`);
+                }
+            }
+            // Immediately after every charge, never only on the periodic persistState event.
+            await persistSafe();
+        })());
         if (chargeLimitReached || chargeError) break;
     }
     if (remainingItems() <= 0) itemLimitReached = true;
-    await persist(state, { force: true });
+    await persistSafe();
 
     if (chargeLimitReached) logger.info('Maximum total charge reached; stopped.');
     if (itemLimitReached) logger.info(`Reached maxItems=${input.maxItems}; stopped.`);

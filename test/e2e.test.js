@@ -85,20 +85,29 @@ test('end to end: invalid input fails before any request', async () => {
     assert.match(run.log, /Invalid product code/);
 });
 
-test('end to end: a migrating event saves state and the run carries on', async () => {
+test('end to end: a migrating event saves state and the run resumes as a new segment', async () => {
     const run = await runActor(input, { mode: 'migrating' });
     assert.equal(run.code, 0, run.log);
     assert.equal(run.items.length, 1000);
+    assert.equal(new Set(run.items.map((i) => i.recordId)).size, 1000);
     assert.equal(run.charged, 1000);
+    assert.equal(run.output.charged, 1000);
+    assert.equal(run.output.status, 'succeeded');
+    assert.equal(run.output.runSegments, 2);
+    assert.equal(run.state.pending, null);
 });
 
 test('end to end: an aborting event stops billing and keeps progress', async () => {
     const run = await runActor(input, { mode: 'aborting' });
     assert.equal(run.code, 0, run.log);
-    // The SDK exits the run on abort, so there may be no OUTPUT summary.
     assert.ok(run.items.length > 0 && run.items.length < 1000, String(run.items.length));
     assert.equal(run.charged, run.items.length);
     assert.equal(run.state.counters.pushed, run.items.length);
+    assert.equal(run.state.pending, null);
+    // The aborting handler drains the batch in flight and writes RUN_STATE and OUTPUT before exit.
+    assert.equal(run.output.status, 'aborted');
+    assert.equal(run.output.charged, run.items.length);
+    assert.equal(run.output.pushed, run.items.length);
 });
 
 test('end to end: a charge that throws after debiting keeps the delivered records and fails cleanly', async () => {

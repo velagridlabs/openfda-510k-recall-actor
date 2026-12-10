@@ -227,7 +227,8 @@ One event, nothing else. Apify's generic per-dataset-item charge is not used.
 - Set a **maximum total charge** on the run; the Actor stops cleanly when it is reached and never writes a record it cannot bill.
 - Records are written **before** they are charged, so you are never billed for a record that is missing from your dataset. Short storage hiccups are retried (up to 3 attempts with short backoff); if a write still fails, that batch is not charged.
 - Each charge carries an idempotency key, so a retried charge is never billed twice. If a charge call itself fails, the already delivered records are kept and the run stops cleanly.
-- Within a run, each record is delivered and billed once, and progress is saved across platform migrations. `OUTPUT.charged` is the exact number of `fda-record-delivered` events.
+- Within a run, each record is delivered and billed once, even across a crash, timeout, abort, migration or resurrect: progress (`RUN_STATE`) is saved before every write and right after every charge, not only on periodic checkpoints. A resurrected run continues where it stopped and never re-bills or re-writes a record.
+- `OUTPUT` is kept up to date during the run and written on abort, migration and shortly before the run timeout. Its totals are cumulative across resurrects, `OUTPUT.status` says how the run ended (`succeeded`, `aborted`, `timeout`, `failed`), and `OUTPUT.charged` is the exact number of `fda-record-delivered` events.
 
 ---
 

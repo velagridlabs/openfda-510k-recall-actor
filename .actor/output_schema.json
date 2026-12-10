@@ -31,7 +31,7 @@
     "summary": {
       "type": "string",
       "title": "Run Summary",
-      "description": "JSON summary of the run stored under OUTPUT in the default key-value store: delivered and charged counts (charged = exact fda-record-delivered events), per-type counts, failed/skipped/truncated datasets, charge-limit and billing-error status.",
+      "description": "JSON summary of the run stored under OUTPUT in the default key-value store, cumulative across resurrected run segments and also written on abort, migration and timeout: status, delivered and charged counts (charged = exact fda-record-delivered events), per-type counts, failed/skipped/truncated datasets, charge-limit and billing-error status, run segments.",
       "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/OUTPUT"
     }
   }

@@ -4,41 +4,61 @@ import { Actor, log } from 'apify';
 import { parseInput } from './input.js';
 import { createOpenFdaClient } from './client.js';
 import { planDatasets } from './queries.js';
-import { CHARGE_EVENT_NAME, initState, reconcileState, runPipeline } from './pipeline.js';
+import {
+    CHARGE_EVENT_NAME, initState, reconcileState, runPipeline, settlePendingBatch,
+} from './pipeline.js';
+import { dedupeKey } from './normalize.js';
+import {
+    createRunControl, createSerialPersister, registerShutdownHandlers, scheduleTimeoutGuard,
+} from './run_state.js';
 
 export const STATE_KEY = 'RUN_STATE';
-const PERSIST_INTERVAL_MS = 2000;
-
-/** Throttled RUN_STATE writer. Writes never overlap, so an older snapshot cannot land last. */
-export function createStatePersister(state, setValue, { intervalMs = PERSIST_INTERVAL_MS, now = Date.now } = {}) {
-    let lastSaved = 0;
-    let chain = Promise.resolve();
-    return ({ force = false } = {}) => {
-        if (!force && now() - lastSaved < intervalMs) return chain;
-        lastSaved = now();
-        chain = chain.catch(() => {}).then(() => setValue(STATE_KEY, structuredClone(state)));
-        return chain;
-    };
-}
+export const SUMMARY_KEY = 'OUTPUT';
+const MIGRATION_WAIT_MS = 120_000;
 
 /**
- * The KV `OUTPUT` summary. `charged` is the exact count of the Actor's own custom event from the
- * charging manager (it survives migrations); synthetic `apify-*` events are never merged in.
+ * The KV `OUTPUT` summary, cumulative across resurrected or migrated run segments. `charged` is the
+ * exact count of the Actor's own custom event from the charging manager (loaded from the platform
+ * at start, so it survives migrations and resurrects); synthetic `apify-*` events are never merged in.
  */
-export function buildSummary({ totals, isPpe, chargingManager, skipped = [], client, startedAt, now = Date.now }) {
+export function buildSummary({
+    totals, isPpe, chargingManager, skipped = [], client, startedAt, now = Date.now, status = 'succeeded', runSegments = 1,
+}) {
     const { chargeError, ...rest } = totals;
     return {
         actor: 'openfda-510k-recall-actor',
         vendor: 'VelaGrid Labs',
         chargeEvent: CHARGE_EVENT_NAME,
+        status,
         ...rest,
         charged: isPpe ? chargingManager.getChargedEventCount(CHARGE_EVENT_NAME) : 0,
         chargeError: chargeError ?? null,
         skippedDatasets: skipped,
+        runSegments,
         openFdaRequests: client?.stats?.requests ?? 0,
         retries: client?.stats?.retries ?? 0,
         elapsedMs: now() - startedAt,
-        finishedAt: new Date(now()).toISOString(),
+        updatedAt: new Date(now()).toISOString(),
+        finishedAt: status === 'running' ? null : new Date(now()).toISOString(),
+    };
+}
+
+/** Totals from the persisted RUN_STATE plus this segment's live progress (usable mid-run). */
+function liveTotals(state, progress, flags) {
+    const { counters } = state;
+    return {
+        pushed: counters.pushed,
+        duplicatesSkipped: counters.duplicatesSkipped,
+        filteredOut: counters.filteredOut,
+        byType: { ...counters.byType },
+        totalMatches: Object.fromEntries((progress.streams ?? []).map((s) => [s.dataset, s.totalMatches])),
+        failedDatasets: progress.failedDatasets ?? [],
+        truncatedDatasets: progress.truncatedDatasets ?? [],
+        chargeLimitReached: false,
+        itemLimitReached: false,
+        stoppedEarly: flags.stopped,
+        awaitingChargeConfirmation: state.pending?.keys?.length ?? 0,
+        chargeError: null,
     };
 }
 
@@ -50,6 +70,158 @@ async function loadDeliveredKeys() {
         items.push(...page.items);
         if (page.items.length < 1000) return items;
     }
+}
+
+/**
+ * One run segment (a fresh start, a resurrect or a post-migration restart) with every platform
+ * dependency injected. Loads RUN_STATE, reconciles it with the dataset, settles a batch left
+ * unconfirmed by a killed segment, registers the aborting/migrating/persistState handlers and the
+ * timeout guard, runs the pipeline, and always leaves a durable RUN_STATE and a cumulative OUTPUT.
+ */
+export async function executeRun({
+    input,
+    datasets,
+    skipped = [],
+    client,
+    isPpe,
+    getValue,
+    setValue,
+    loadDeliveredItems,
+    pushData,
+    charge,
+    getRemainingBudget = () => Infinity,
+    chargingManager,
+    on = () => {},
+    off = () => {},
+    runId = 'local',
+    timeoutAt = null,
+    logger = log,
+    now = Date.now,
+    summaryIntervalMs = 5000,
+    sleep,
+}) {
+    const startedAt = now();
+    const state = initState((await getValue(STATE_KEY)) ?? {});
+    state.segments = (Number.isFinite(state.segments) ? state.segments : 0) + 1;
+    // After a migration or resurrection the dataset can be ahead of the last saved state.
+    const deliveredItems = await loadDeliveredItems();
+    reconcileState(state, deliveredItems);
+    // The platform's count for this run, loaded by the SDK at start (before this segment charges).
+    const platformChargedCount = isPpe ? chargingManager.getChargedEventCount(CHARGE_EVENT_NAME) : null;
+
+    const control = createRunControl();
+    const progress = {};
+    let totals = null;
+    let status = 'running';
+
+    const statePersister = createSerialPersister({
+        write: (snapshot) => setValue(STATE_KEY, snapshot),
+        snapshot: () => state,
+        logger,
+        label: STATE_KEY,
+    });
+    const currentSummary = () => buildSummary({
+        totals: totals ?? liveTotals(state, progress, { stopped: control.stopped }),
+        isPpe,
+        chargingManager,
+        skipped,
+        client,
+        startedAt,
+        now,
+        status: control.stopReason ?? status,
+        runSegments: state.segments,
+    });
+    const summaryPersister = createSerialPersister({
+        write: (snapshot) => setValue(SUMMARY_KEY, snapshot),
+        snapshot: currentSummary,
+        logger,
+        label: SUMMARY_KEY,
+    });
+
+    const handlers = registerShutdownHandlers({
+        on,
+        control,
+        flushState: statePersister.flush,
+        flushSummary: summaryPersister.flush,
+        logger,
+    });
+    const cancelTimeoutGuard = scheduleTimeoutGuard({
+        timeoutAt,
+        control,
+        logger,
+        now,
+        onHardStop: async () => {
+            await control.drain();
+            await statePersister.flushSafe();
+            await summaryPersister.flushSafe();
+        },
+    });
+
+    // RUN_STATE on every call (write-ahead and after every charge); OUTPUT at most every few seconds,
+    // so even a hard kill leaves a recent cumulative summary behind.
+    let lastSummaryAt = now();
+    const persist = async () => {
+        await statePersister.flush();
+        if (now() - lastSummaryAt >= summaryIntervalMs) {
+            lastSummaryAt = now();
+            summaryPersister.flushSafe();
+        }
+    };
+
+    try {
+        // Record this segment before anything else can happen in it.
+        await statePersister.flush();
+        await settlePendingBatch({
+            state,
+            deliveredKeys: new Set(deliveredItems.map(dedupeKey)),
+            isPpe,
+            charge,
+            platformChargedCount,
+            persist: statePersister.flush,
+            runId,
+            logger,
+        });
+        await statePersister.flush();
+        await summaryPersister.flushSafe();
+        logger.info('Starting openFDA 510(k) Clearances & Medical Device Recall Monitor (VelaGrid Labs)', {
+            ...Object.fromEntries(Object.entries(input).filter(([k]) => k !== 'notes')),
+            datasets,
+            payPerEvent: isPpe,
+            runSegment: state.segments,
+            resumedRecords: state.counters.pushed,
+        });
+
+        totals = await runPipeline({
+            input,
+            datasets,
+            state,
+            client,
+            isPpe,
+            getRemainingBudget,
+            // Write and charge are separate calls: records are written (with retry) before they are
+            // charged, and each charge carries an idempotency key.
+            pushData,
+            charge,
+            runId,
+            persist,
+            control,
+            track: (promise) => control.track(promise),
+            logger,
+            progress,
+            ...(sleep ? { sleep } : {}),
+        });
+        status = totals.chargeError ? 'failed' : 'succeeded';
+    } catch (err) {
+        status = 'failed';
+        throw err;
+    } finally {
+        cancelTimeoutGuard();
+        await statePersister.flushSafe();
+        await summaryPersister.flushSafe();
+        // A later segment in this process registers its own handlers; this one's state is final.
+        for (const [event, handler] of Object.entries(handlers)) off(event, handler);
+    }
+    return { totals, summary: currentSummary(), stopReason: control.stopReason };
 }
 
 export async function main() {
@@ -72,56 +244,43 @@ export async function main() {
         return;
     }
 
-    const state = initState((await Actor.getValue(STATE_KEY)) ?? {});
-    // After a migration or resurrection the dataset can be ahead of the last saved state.
-    reconcileState(state, await loadDeliveredKeys());
-    const persist = createStatePersister(state, (key, value) => Actor.setValue(key, value));
-    const persistNow = () => persist({ force: true }).catch((err) => log.warning(`Could not save state: ${err.message}`));
-    let aborting = false;
-    // The SDK itself calls Actor.reboot() on migrating and Actor.exit() on aborting; these save progress first.
-    Actor.on('persistState', persistNow);
-    Actor.on('migrating', persistNow);
-    Actor.on('aborting', () => {
-        aborting = true;
-        return persistNow();
-    });
-
     const chargingManager = Actor.getChargingManager();
     const isPpe = Boolean(chargingManager.getPricingInfo()?.isPayPerEvent);
     const apiKey = process.env.OPENFDA_API_KEY;
     const client = createOpenFdaClient({ apiKey, maxConcurrency: input.maxConcurrency, logger: log });
+    const env = Actor.getEnv();
+    if (apiKey) log.info('Using an openFDA API key.');
 
-    const { notes, ...options } = input;
-    log.info('Starting openFDA 510(k) Clearances & Medical Device Recall Monitor (VelaGrid Labs)', {
-        ...options,
-        datasets: active,
-        authenticated: Boolean(apiKey),
-        payPerEvent: isPpe,
-        resumedRecords: state.counters.pushed,
-    });
-
-    const startedAt = Date.now();
-    const totals = await runPipeline({
+    const runSegment = () => executeRun({
         input,
         datasets: active,
-        state,
+        skipped,
         client,
         isPpe,
-        getRemainingBudget: () => chargingManager.calculateMaxEventChargeCountWithinLimit(CHARGE_EVENT_NAME),
-        // Write and charge are separate calls: records are written (with retry) before they are
-        // charged, and each charge carries an idempotency key.
+        getValue: (key) => Actor.getValue(key),
+        setValue: (key, value) => Actor.setValue(key, value),
+        loadDeliveredItems: loadDeliveredKeys,
         pushData: (records) => Actor.pushData(records),
         charge: ({ count, idempotencyKey }) => Actor.charge({ eventName: CHARGE_EVENT_NAME, count, idempotencyKey }),
-        runId: Actor.getEnv().actorRunId ?? 'local',
-        persist: (_state, opts) => persist(opts),
-        shouldStop: () => aborting,
+        getRemainingBudget: () => chargingManager.calculateMaxEventChargeCountWithinLimit(CHARGE_EVENT_NAME),
+        chargingManager,
+        // The SDK itself calls Actor.reboot() on migrating and Actor.exit() on aborting; these handlers
+        // stop new work, let the batch in flight finish, and save RUN_STATE and OUTPUT first.
+        on: (event, handler) => Actor.on(event, handler),
+        off: (event, handler) => Actor.off(event, handler),
+        runId: env.actorRunId ?? 'local',
+        timeoutAt: env.timeoutAt ?? null,
         logger: log,
     });
-
-    const summary = buildSummary({
-        totals, isPpe, chargingManager, skipped, client, startedAt,
-    });
-    await Actor.setValue('OUTPUT', summary);
+    let { totals, summary, stopReason } = await runSegment();
+    while (stopReason === 'migrating') {
+        // Never report a migrated run as finished: on the platform the SDK's Actor.reboot() replaces
+        // this container (RUN_STATE and OUTPUT are already saved). If it is still alive after the
+        // wait, or when running locally, where reboot is a no-op, resume here as a new segment.
+        if (Actor.isAtHome()) await new Promise((resolve) => { setTimeout(resolve, MIGRATION_WAIT_MS); });
+        log.info('Resuming after the migration event.');
+        ({ totals, summary, stopReason } = await runSegment());
+    }
     log.info('Run finished', summary);
 
     if (totals.chargeError) {
@@ -141,7 +300,8 @@ export async function main() {
         + `${skipped.length ? `; skipped datasets: ${skipped.map((s) => s.dataset).join(', ')}` : ''}`
         + `${totals.truncatedDatasets.length ? '; paging window reached, narrow your filters' : ''}`
         + `${totals.chargeLimitReached ? '; stopped at your maximum total charge' : ''}`
-        + `${totals.itemLimitReached ? '; stopped at maxItems' : ''}.`;
+        + `${totals.itemLimitReached ? '; stopped at maxItems' : ''}`
+        + `${stopReason === 'timeout' ? '; stopped before the run timeout, resurrect the run to continue' : ''}.`;
     await Actor.exit(message);
 }
 

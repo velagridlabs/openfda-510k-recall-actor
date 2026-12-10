@@ -78,7 +78,7 @@ test('a charge that throws after possibly debiting keeps the delivered records a
                 throw new Error('socket hang up'); // ...but the response was lost
             },
         },
-        persist: async (_s, opts) => persisted.push(opts?.force),
+        persist: async (st) => persisted.push(structuredClone(st)),
     });
     // The billed batch is in the dataset and recorded as delivered, so a resume never re-bills it.
     assert.equal(sink.items.length, 100);
@@ -89,7 +89,12 @@ test('a charge that throws after possibly debiting keeps the delivered records a
     // No further fetch, write or charge after the failure; progress saved immediately.
     assert.equal(client.calls.length, 1);
     assert.equal(sink.batches.length, 1);
-    assert.equal(persisted[0], true);
+    // Write-ahead announcement, then the post-charge save that keeps the batch pending so a
+    // resurrect settles it with the same idempotency key.
+    assert.equal(persisted[0].pending.keys.length, 100);
+    assert.equal(persisted[0].counters.pushed, 0);
+    assert.equal(persisted.at(-1).pending.idempotencyKey, sink.chargeCalls[0].idempotencyKey);
+    assert.equal(persisted.at(-1).counters.pushed, 100);
 });
 
 test('a charge error that never debited still delivers the record and bills $0', async () => {

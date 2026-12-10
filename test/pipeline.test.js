@@ -4,7 +4,8 @@ import { UpstreamError, createOpenFdaClient } from '../src/client.js';
 import {
     initState, queryFingerprint, reconcileState, runPipeline,
 } from '../src/pipeline.js';
-import { createStatePersister, STATE_KEY } from '../src/main.js';
+import { STATE_KEY } from '../src/main.js';
+import { createSerialPersister } from '../src/run_state.js';
 import {
     fakeClient, fakeSink, input, make510k, makeEnforcement, makeRecall, notFound,
 } from './helpers.js';
@@ -194,9 +195,9 @@ test('RUN_STATE resume after migration continues without repeats or double billi
     // First container: stops after two batches, as if migrated.
     const first = fakeSink();
     const state = initState({});
-    const persist = createStatePersister(state, async (k, v) => store.set(k, v), { intervalMs: 0 });
+    const persister = createSerialPersister({ write: async (v) => store.set(STATE_KEY, v), snapshot: () => state });
     await run({
-        raw, client: fakeClient(rows), sink: first, state, persist: (_s, o) => persist(o), shouldStop: () => first.batches.length >= 2,
+        raw, client: fakeClient(rows), sink: first, state, persist: persister.flush, shouldStop: () => first.batches.length >= 2,
     });
     assert.equal(first.items.length, 200);
 
@@ -241,18 +242,26 @@ test('cursors reset when the query changes, delivered records stay deduplicated'
     assert.equal(second.sink.items.length, 0);
 });
 
-test('the persister throttles and never lets an older snapshot land last', async () => {
+test('the serial persister never lets an older snapshot land last and coalesces queued writes', async () => {
     const writes = [];
-    let clock = 10_000;
     const state = { n: 1 };
-    const persist = createStatePersister(state, async (_k, v) => writes.push(v.n), { intervalMs: 100, now: () => clock });
-    persist();
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    const persister = createSerialPersister({
+        write: async (v) => { await gate; writes.push(v.n); },
+        snapshot: () => state,
+    });
+    const first = persister.flush();
+    await new Promise((r) => { setImmediate(r); }); // the first write has started (snapshot n=1)
     state.n = 2;
-    persist();
+    const second = persister.flush();
     state.n = 3;
-    await persist({ force: true });
-    // The throttled middle call wrote nothing; both writes snapshot the latest state.
-    assert.deepEqual(writes, [3, 3]);
+    const third = persister.flush(); // shares the queued second write
+    release();
+    await Promise.all([first, second, third]);
+    // Writes never overlap and a queued write snapshots the latest state when it starts.
+    assert.deepEqual(writes, [1, 3]);
+    assert.equal(second, third);
 });
 
 test('a push failure is fatal and does not mark records as delivered', async () => {
