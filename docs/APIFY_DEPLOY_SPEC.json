@@ -62,5 +62,5 @@
     "deltaMode": true,
     "stateStoreName": "qa-openfda-delta-smoke"
   },
-  "expected_test_result_delta": "Run twice with test_input_delta: run 1 delivers and charges 5 records with changeType \"new\"; run 2 delivers 0 records, charges 0 and reports OUTPUT.deltaSkippedUnchanged = 5. MANUFACTURER_ROLLUPS lists MEDTRONIC with recallCounts. Delete the qa-openfda-delta-smoke store afterwards."
+  "expected_test_result_delta": "Run twice with test_input_delta: run 1 delivers and charges 5 records with changeType \"new\"; run 2 skips those 5 at $0 (OUTPUT.deltaSkippedUnchanged = 5) and no recordId from run 1 reappears. Because Medtronic had more than 5 recalls in 2024, run 2 then fills maxItems with the next records run 1 did not take (changeType \"new\"), and charged equals the records delivered. MANUFACTURER_ROLLUPS lists the Medtronic manufacturers with recallCounts. Delete the qa-openfda-delta-smoke store afterwards."
 }
