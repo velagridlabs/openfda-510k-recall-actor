@@ -5,7 +5,8 @@ import { RAW_510K, RAW_ENFORCEMENT, RAW_RECALL } from './helpers.js';
 
 const FIELDS = [
     'recordType', 'recordId', 'companyName', 'deviceOrProduct', 'productCode', 'kNumbers', 'recallClass',
-    'status', 'eventDate', 'decisionOrReason', 'advisoryCommittee', 'sourceEndpoint', 'fetchedAt', 'details',
+    'status', 'eventDate', 'decisionOrReason', 'advisoryCommittee', 'sourceEndpoint', 'fetchedAt', 'changeType',
+    'changedFields', 'details',
 ];
 const at = { fetchedAt: '2026-12-09T00:00:00.000Z' };
 

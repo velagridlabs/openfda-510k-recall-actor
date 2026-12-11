@@ -74,6 +74,22 @@
       "fetchedAt": {
         "type": "string"
       },
+      "changeType": {
+        "type": "string",
+        "enum": [
+          "new",
+          "updated",
+          "snapshot"
+        ],
+        "description": "Delta mode: \"new\" (never delivered through the state store) or \"updated\" (a tracked field changed since it was last delivered). Full runs deliver \"snapshot\"."
+      },
+      "changedFields": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "For \"updated\" records: the tracked fields that changed, e.g. \"status\", \"recallClass\", \"details.dateTerminated\". Empty otherwise."
+      },
       "details": {
         "type": "object"
       }
@@ -96,7 +112,8 @@
           "decisionOrReason",
           "kNumbers",
           "advisoryCommittee",
-          "sourceEndpoint"
+          "sourceEndpoint",
+          "changeType"
         ]
       },
       "display": {
@@ -139,6 +156,9 @@
           },
           "sourceEndpoint": {
             "label": "openFDA endpoint"
+          },
+          "changeType": {
+            "label": "Change"
           }
         }
       }
@@ -409,6 +429,90 @@
           },
           "details.reportDate": {
             "label": "Report date",
+            "format": "date"
+          }
+        }
+      }
+    },
+    "delta_changes": {
+      "title": "Delta changes (new & updated since last run)",
+      "description": "Run with deltaMode = true on a schedule: only records that are new to your state store or whose tracked fields changed since they were last delivered (recall status, class, termination date, reason, distribution, 510(k) decision). Change type and changed fields lead.",
+      "transformation": {
+        "flatten": [
+          "details"
+        ],
+        "fields": [
+          "changeType",
+          "changedFields",
+          "recordType",
+          "recordId",
+          "eventDate",
+          "companyName",
+          "deviceOrProduct",
+          "productCode",
+          "recallClass",
+          "status",
+          "decisionOrReason",
+          "details.dateTerminated",
+          "details.distributionPattern",
+          "details.rootCause",
+          "details.decisionCode",
+          "fetchedAt"
+        ]
+      },
+      "display": {
+        "component": "table",
+        "properties": {
+          "changeType": {
+            "label": "Change"
+          },
+          "changedFields": {
+            "label": "Changed fields",
+            "format": "array"
+          },
+          "recordType": {
+            "label": "Type"
+          },
+          "recordId": {
+            "label": "Record ID"
+          },
+          "eventDate": {
+            "label": "Event date",
+            "format": "date"
+          },
+          "companyName": {
+            "label": "Company"
+          },
+          "deviceOrProduct": {
+            "label": "Device / product"
+          },
+          "productCode": {
+            "label": "Product code"
+          },
+          "recallClass": {
+            "label": "Recall class"
+          },
+          "status": {
+            "label": "Status"
+          },
+          "decisionOrReason": {
+            "label": "Decision / reason"
+          },
+          "details.dateTerminated": {
+            "label": "Terminated",
+            "format": "date"
+          },
+          "details.distributionPattern": {
+            "label": "Distribution"
+          },
+          "details.rootCause": {
+            "label": "Root cause"
+          },
+          "details.decisionCode": {
+            "label": "Decision code"
+          },
+          "fetchedAt": {
+            "label": "Fetched at",
             "format": "date"
           }
         }

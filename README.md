@@ -1,13 +1,14 @@
 # openFDA 510(k) Clearances & Medical Device Recall Monitor
 
-**Unified, zero-maintenance FDA medical device intelligence pipeline — 510(k) clearances, Class I–III recalls, and enforcement reports normalized for workflows and AI agents, by [VelaGrid Labs](https://velagridlabs.com).**
+**Zero-maintenance FDA medical device regulatory monitoring — 510(k) clearances, Class I–III recalls and enforcement reports in one auditable schema, delivered as a stateful delta stream with manufacturer risk-history rollups, by [VelaGrid Labs](https://velagridlabs.com).**
 
-Connect in 30 seconds via scheduled runs, webhooks, REST API, n8n/Make, or MCP and export clean JSON, CSV, or Excel. Grounded directly in authoritative U.S. FDA regulatory registries for auditable compliance data with zero LLM hallucinations — without building or maintaining pagination, rate-limit backoff, or cross-dataset joins yourself.
+Schedule it once and receive **only what changed since the last run**: new clearances, new recalls, and recalls whose status, class, termination date, reason or distribution changed — with the exact `changedFields`. Unchanged records cost $0. Every run also writes a per-manufacturer risk-history summary (`MANUFACTURER_ROLLUPS`). Every value comes from the U.S. FDA's official openFDA device registries, so each row is traceable to an authoritative federal record: audit-grade provenance and zero LLM hallucinations.
 
-- ✅ **Three FDA device registries, one normalized schema:** 510(k) clearances, device recalls, and enforcement reports share consistent top-level fields ready for BI, spreadsheets, and automations.
-- ✅ **Zero-maintenance cross-dataset joins:** Recall severity (`Class I` / `II` / `III`) is automatically joined from FDA enforcement reports onto device recalls, with pagination, retries, and rate-limit handling managed for you.
-- ✅ **Bulk watchlists at predictable per-record pricing:** Paste up to 50 competitor or supplier names in one run at $0.002/record; empty searches, invalid input, and upstream errors cost $0.
-- ✅ **Workflow & AI-agent ready:** Pre-built dataset views (`overview`, `class_i_recalls`, `clearances_510k`), scheduled runs, webhooks, and one-line [MCP](#use-with-ai-agents-mcp) integration for Claude, Cursor, and autonomous agents.
+- ✅ **Stateful delta streams for compliance pipelines:** with `deltaMode`, a named state store remembers every record it delivered; later runs deliver and bill only `new` and `updated` records. Built for scheduled runs feeding n8n, Make, webhooks, BI tables and MCP agents — no diffing on your side.
+- ✅ **Manufacturer risk-history rollups (no extra charge):** per manufacturer or applicant (names normalized, legal-form suffixes folded) — 510(k) count, recall counts by Class I/II/III, recall-to-clearance ratio, top root causes, latest clearance and recall dates, highest severity.
+- ✅ **Three FDA device registries, one normalized schema:** 510(k) clearances, device recalls and enforcement reports share the same top-level fields; recall class is joined from enforcement reports onto device recalls.
+- ✅ **Zero maintenance, exactly-once billing:** pagination, retries, rate-limit backoff and upstream schema upkeep are handled for you; each record is billed once even across crashes and resurrects, and empty or failed searches cost $0.
+- ✅ **Workflow & AI-agent ready:** dataset views (`overview`, `delta_changes`, `class_i_recalls`, `clearances_510k`), bulk watchlists of up to 50 companies, and one-line [MCP](#use-with-ai-agents-mcp) integration for Claude, Cursor and autonomous agents.
 
 **Links:** [Apify Store](https://apify.com/velagrid/openfda-510k-recall-actor) · [Source on GitHub](https://github.com/velagridlabs/openfda-510k-recall-actor) · [VelaGrid Labs](https://velagridlabs.com)
 
@@ -19,7 +20,9 @@ Connect in 30 seconds via scheduled runs, webhooks, REST API, n8n/Make, or MCP a
 - **Quality and post-market surveillance:** watch recalls for your products, suppliers and competitors.
 - **Competitive intelligence:** see what a company has had cleared or recalled.
 - **Procurement and hospital risk teams:** pull Class I recalls with lot codes and firm instructions.
-- **AI agents:** give an assistant an FDA device lookup tool through MCP.
+- **Scheduled compliance feeds:** a weekly `deltaMode` run that pushes only new and changed recalls into your ticketing, Slack or n8n workflow.
+- **Supplier and vendor risk reviews:** compare manufacturers by recall-to-clearance ratio and highest recall class from `MANUFACTURER_ROLLUPS`.
+- **AI agents:** give an assistant an FDA device lookup and change-monitoring tool through MCP.
 
 ---
 
@@ -60,6 +63,9 @@ Class I recalls mentioning a phrase:
 | `searchQuery` | string (≤100) | | Phrase in device name, product description or recall reason. |
 | `maxItems` | integer 1–25000 | `100` | Records delivered, shared in turn between datasets. |
 | `maxConcurrency` | integer 1–5 | `2` | Parallel requests. |
+| `deltaMode` | boolean | `false` | Deliver and bill only records that are new to the state store or changed since they were last delivered. See [Delta mode](#delta-mode-only-what-changed-since-the-last-run). |
+| `stateStoreName` | string (3–63) | `openfda-510k-recall-delta-state` | Named key-value store in your account that keeps delta state between runs. Letters, digits and hyphens; must start and end with a letter or digit. |
+| `includeManufacturerRollup` | boolean | `true` | Write `MANUFACTURER_ROLLUPS` to the run's key-value store. No extra charge. |
 
 Watch a whole list of companies by pasting it (spreadsheet columns paste as one name per line):
 
@@ -85,6 +91,90 @@ Values inside one filter are OR'ed; different filters are AND'ed. Results are ne
 | `recallClasses` | skipped | ✅ | ✅ |
 
 A selected dataset that cannot apply one of your filters is **skipped with a warning**, so you never pay for unfiltered records. If no selected dataset can apply them, the run fails without charge.
+
+---
+
+## Delta mode: only what changed since the last run
+
+Turn on `deltaMode` and schedule the Actor (daily or weekly). The first run delivers every matching record as `"changeType": "new"`. Each later run compares what FDA publishes now with what it already delivered through the same `stateStoreName` and delivers only:
+
+| `changeType` | When | Billed |
+| --- | --- | --- |
+| `new` | The record was never delivered through this state store. | yes |
+| `updated` | A tracked field changed since it was last delivered; `changedFields` lists which. | yes |
+| (skipped) | Nothing tracked changed. Counted in `OUTPUT.deltaSkippedUnchanged`. | **$0** |
+
+Tracked fields:
+
+| Record type | Tracked fields |
+| --- | --- |
+| `510k` | `status` (decision), `details.decisionCode`, `eventDate`, `companyName`, `deviceOrProduct`, `productCode` |
+| `recall` | `status`, `recallClass`, `details.dateTerminated`, `decisionOrReason`, `details.distributionPattern`, `details.rootCause`, `details.productQuantity`, `details.action` |
+| `enforcement` | `status`, `recallClass`, `details.dateTerminated`, `decisionOrReason`, `details.distributionPattern`, `details.productQuantity`, `details.voluntaryMandated`, `details.centerClassificationDate` |
+
+A weekly Class I and II recall feed for a watchlist:
+
+```json
+{
+  "datasets": ["recall", "enforcement"],
+  "applicantNamesText": "Medtronic\nAbbott\nBoston Scientific",
+  "recallClasses": ["Class I", "Class II"],
+  "dateFrom": "2025-01-01",
+  "maxItems": 1000,
+  "deltaMode": true,
+  "stateStoreName": "weekly-supplier-recalls"
+}
+```
+
+An updated record, as delivered:
+
+```json
+{
+  "recordType": "recall",
+  "recordId": "Z-0528-2027",
+  "status": "Terminated",
+  "changeType": "updated",
+  "changedFields": ["status", "details.dateTerminated"],
+  "details": { "dateTerminated": "2026-12-10" }
+}
+```
+
+- **One state store per pipeline.** A record delivered through a store is not delivered through it again unless it changes. Two different monitoring pipelines should use two names. Full (non-delta) runs never read or change a store.
+- **Fit the date window to your schedule.** Delta runs still read every matching record (unchanged ones are free), and `maxItems` caps deliveries per run; records beyond it are delivered by the next run.
+- **Crash-safe.** A record is marked as delivered in the state store only after it is in your dataset. A crashed, timed-out or resurrected run never marks an undelivered record as seen and never bills a record twice.
+- **Readable state.** The store holds a `MANIFEST` and `FINGERPRINTS-00`…`FINGERPRINTS-15` records (short per-field hashes, no record contents). Delete the store to start over; an unreadable store fails the run before anything is delivered or charged.
+- `OUTPUT.delta` reports `enabled`, `stateStoreName`, `newCount`, `updatedCount`, `skippedUnchangedCount` and `trackedKeysTotal`.
+
+---
+
+## Manufacturer risk-history rollups
+
+Each run (with `includeManufacturerRollup`, on by default) writes `MANUFACTURER_ROLLUPS` to its key-value store, at no extra charge. It covers every record the run processed — delivered records and, in delta mode, unchanged records it skipped — so a `deltaMode` run that delivers nothing still returns the full picture. Company names are grouped by a normalized key (case, accents, punctuation and legal-form suffixes such as `Inc.`, `LLC`, `GmbH`, `Co., Ltd.` folded), while the most frequent spelling is kept for display. A recall present in both the `recall` and the `enforcement` dataset (same Z-number) counts once. Manufacturers are sorted by highest recall class, then recall count.
+
+```json
+{
+  "manufacturerCount": 1,
+  "unattributedRecords": 0,
+  "manufacturers": [
+    {
+      "manufacturerKey": "MEDTRONIC",
+      "displayName": "Medtronic, Inc.",
+      "nameVariants": ["Medtronic, Inc.", "MEDTRONIC INC"],
+      "clearance510kCount": 4,
+      "recallCounts": { "total": 5, "classI": 1, "classII": 2, "classIII": 1, "unclassified": 1 },
+      "recallToClearanceRatio": 1.25,
+      "topRootCauses": [{ "cause": "Device Design", "count": 2 }, { "cause": "Process control", "count": 1 }],
+      "latestClearanceDate": "2024-07-09",
+      "latestEnforcementDate": "2025-06-30",
+      "highestSeverityClass": "Class I"
+    }
+  ]
+}
+```
+
+`recallToClearanceRatio` is `null` when the run processed no 510(k) clearance for that manufacturer (for example with `datasets: ["recall"]`). Counts describe the records the run processed, so set `datasets`, dates and `maxItems` to the history you want summarized.
+
+Fetch it: `https://api.apify.com/v2/key-value-stores/<storeId>/records/MANUFACTURER_ROLLUPS`.
 
 ---
 
@@ -182,6 +272,7 @@ A Class I enforcement report and a 510(k) clearance (from live openFDA responses
 | `decisionOrReason` | Decision | Reason for recall | Reason for recall |
 | `recallClass` | null | Joined from enforcement | Classification |
 | `productCode`, `kNumbers` | yes | yes | not published by FDA |
+| `changeType`, `changedFields` | `new` / `updated` in delta mode, `snapshot` otherwise | same | same |
 
 ### Dataset views
 
@@ -191,8 +282,9 @@ A Class I enforcement report and a 510(k) clearance (from live openFDA responses
 | `class_i_recalls` | High-severity recall monitoring (run with `recallClasses: ["Class I"]`) | Recall class first, reason, root cause, firm action, quantity, lot codes, distribution, report and classification dates |
 | `clearances_510k` | 510(k) clearance tracking (run with `datasets: ["510k"]`) | K-number, decision and decision code, clearance type, received and decision dates, device class, regulation number, review panel |
 | `recalls_enforcement` | Full recall column set | Recall class, status, reason, root cause, action, quantity, distribution |
+| `delta_changes` | Scheduled `deltaMode` feeds | Change type and changed fields first, then type, ID, company, device, class, status, reason, termination date, distribution |
 
-Fetch a view directly: `https://api.apify.com/v2/datasets/<datasetId>/items?view=class_i_recalls`. The run summary (delivered and charged counts, failed or skipped datasets) is stored as `OUTPUT` in the run's key-value store.
+Fetch a view directly: `https://api.apify.com/v2/datasets/<datasetId>/items?view=class_i_recalls`. The run summary (delivered and charged counts, failed or skipped datasets, `delta` counts) is stored as `OUTPUT` and the manufacturer summary as `MANUFACTURER_ROLLUPS` in the run's key-value store.
 
 ---
 
@@ -200,7 +292,7 @@ Fetch a view directly: `https://api.apify.com/v2/datasets/<datasetId>/items?view
 
 - **`recall` and `enforcement` are two FDA reports about the same recalls.** They share the Z-number. If you select both, you get, and pay for, one record from each.
 - **Recall class arrives late.** The newest recalls (about the last one to two weeks) are often not yet in the enforcement report. They have `recallClass: null` and are left out when you filter by class.
-- **Dates filter on when the recall started**, and FDA publishes recalls weeks or months afterwards. When monitoring on a schedule, use a window of several months and de-duplicate on `recordType` + `recordId` across runs. Each run bills the records it delivers, including ones an earlier run delivered.
+- **Dates filter on when the recall started**, and FDA publishes recalls weeks or months afterwards. When monitoring on a schedule, use a window of several months and turn on `deltaMode`, so records an earlier run delivered are skipped for free unless they changed. Without `deltaMode`, each run bills every record it delivers, including ones an earlier run delivered.
 - openFDA returns at most about 25,000 records per query. Split larger exports by date.
 - openFDA data is unvalidated and updated roughly weekly. Do not use it to make medical care decisions.
 
@@ -217,6 +309,8 @@ One event, nothing else. Apify's generic per-dataset-item charge is not used.
 | Invalid input (bad product code, hostile text, …) | **$0** | Never: rejected before any request. |
 | openFDA or network error | **$0** | Never. |
 | Filtered-out or duplicate rows | **$0** | Never: they are not written. |
+| Unchanged records in `deltaMode` | **$0** | Never: skipped and counted in `OUTPUT.deltaSkippedUnchanged`. |
+| `MANUFACTURER_ROLLUPS` summary | **$0** | Never: included in every run. |
 
 | Records | Cost |
 | --- | --- |
@@ -252,8 +346,10 @@ Example prompts:
 - *"List Class I infusion pump recalls started since January 2025 and summarize the reasons."*
 - *"Which 510(k) clearances did Medtronic, Abbott and Stryker get in product code DXY this year?"*
 - *"Check these 20 suppliers for any device recall in the last 90 days."*
+- *"Run the weekly recall feed in delta mode and tell me only what changed since last week."*
+- *"Which of these manufacturers has the highest recall-to-clearance ratio and any Class I recall?"*
 
-The agent sees the input schema, so it can fill `applicantNamesText`, `recallClasses` and `maxItems` itself and read results through the `overview`, `class_i_recalls` or `clearances_510k` view.
+The agent sees the input schema, so it can fill `applicantNamesText`, `recallClasses`, `deltaMode` and `maxItems` itself and read results through the `overview`, `delta_changes`, `class_i_recalls` or `clearances_510k` view.
 
 ---
 

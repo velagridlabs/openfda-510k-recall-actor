@@ -2,7 +2,7 @@
   "actorSpecification": 1,
   "name": "openfda-510k-recall-actor",
   "title": "openFDA 510(k) Clearances & Medical Device Recall Monitor",
-  "description": "Zero-maintenance FDA medical device intelligence pipeline: 510(k) clearances, Class I-III recalls, and enforcement reports unified into one auditable schema for workflows, bulk watchlists, and MCP agents. By VelaGrid Labs.",
+  "description": "Zero-maintenance FDA device regulatory monitoring: 510(k) clearances, Class I-III recalls and enforcement reports in one auditable schema. Delta mode delivers only what changed since the last run; free manufacturer risk-history rollups. For workflows and MCP agents.",
   "version": "1.0",
   "buildTag": "latest",
   "input": "./input_schema.json",

@@ -28,10 +28,22 @@
       "description": "Recall and enforcement records with the full recall column set.",
       "template": "{{links.apiDefaultDatasetUrl}}/items?view=recalls_enforcement"
     },
+    "deltaChanges": {
+      "type": "string",
+      "title": "Delta changes (new & updated)",
+      "description": "With deltaMode: records new to the state store or with changed tracked fields, with change type and changed fields first.",
+      "template": "{{links.apiDefaultDatasetUrl}}/items?view=delta_changes"
+    },
+    "manufacturerRollups": {
+      "type": "string",
+      "title": "Manufacturer risk-history rollups",
+      "description": "JSON stored under MANUFACTURER_ROLLUPS in the default key-value store: per manufacturer or applicant, 510(k) clearance count, recall counts by class (I/II/III/unclassified), recall-to-clearance ratio, top root causes, latest clearance and recall dates, highest severity class.",
+      "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/MANUFACTURER_ROLLUPS"
+    },
     "summary": {
       "type": "string",
       "title": "Run Summary",
-      "description": "JSON summary of the run stored under OUTPUT in the default key-value store, cumulative across resurrected run segments and also written on abort, migration and timeout: status, delivered and charged counts (charged = exact fda-record-delivered events), per-type counts, failed/skipped/truncated datasets, charge-limit and billing-error status, run segments.",
+      "description": "JSON summary of the run stored under OUTPUT in the default key-value store, cumulative across resurrected run segments and also written on abort, migration and timeout: status, delivered and charged counts (charged = exact fda-record-delivered events), per-type counts, failed/skipped/truncated datasets, charge-limit and billing-error status, delta summary (new, updated and skipped-unchanged counts, tracked keys), run segments.",
       "template": "{{links.apiDefaultKeyValueStoreUrl}}/records/OUTPUT"
     }
   }

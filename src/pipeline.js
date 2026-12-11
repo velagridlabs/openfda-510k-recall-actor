@@ -15,6 +15,13 @@
  *    serialized, so after a kill at most one batch is unconfirmed; the next run segment settles it
  *    against the dataset and the platform's charged count (see settlePendingBatch), so a resurrect
  *    never charges or writes a record twice and never leaves a delivered record unbilled.
+ *  - delta mode (T-030): unchanged records are skipped before the batch is formed, so they are never
+ *    written or charged. A batch's fingerprints ride in the write-ahead `pending` entry and are
+ *    committed to the change tracker only after the rows are in the dataset (or, after a kill, only
+ *    for the rows the next segment finds in the dataset), so an undelivered record is never marked
+ *    as seen in the delta store.
+ *  - manufacturer rollups are applied in the same commit that advances the cursors, idempotently
+ *    per record ID, so they stay exact across a resurrect.
  */
 import { createHash } from 'node:crypto';
 import { MAX_RESULT_WINDOW, UpstreamError } from './client.js';
@@ -23,6 +30,7 @@ import {
 } from './queries.js';
 import { dedupeKey, normalizeRecord, text } from './normalize.js';
 import { settlePendingCommit } from './run_state.js';
+import { addToRollup, initRollup } from './rollup.js';
 
 export const CHARGE_EVENT_NAME = 'fda-record-delivered';
 export const PAGE_SIZE = 500;
@@ -79,7 +87,8 @@ export function initState(state) {
     target.seen ??= {};
     target.cursors ??= {};
     target.counters ??= {};
-    for (const name of ['pushed', 'charged', 'duplicatesSkipped', 'filteredOut']) target.counters[name] ??= 0;
+    for (const name of ['pushed', 'charged', 'duplicatesSkipped', 'filteredOut', 'deltaNew', 'deltaUpdated',
+        'deltaSkippedUnchanged']) target.counters[name] ??= 0;
     target.counters.byType ??= {};
     target.pending ??= null;
     return target;
@@ -102,7 +111,7 @@ export function initState(state) {
  * }} options
  */
 export async function settlePendingBatch({
-    state, deliveredKeys, isPpe, charge, platformChargedCount, persist, runId = 'local', logger,
+    state, deliveredKeys, isPpe, charge, platformChargedCount, persist, runId = 'local', logger, commitFingerprint,
 }) {
     initState(state);
     const { pending } = state;
@@ -120,6 +129,17 @@ export async function settlePendingBatch({
         partialIdempotencyKey: chargeIdempotencyKeyForKeys(landed, runId),
     });
     state.counters.charged += result.chargedCount;
+    // Delta mode: only rows that reached the dataset count as delivered for change tracking.
+    if (pending.fingerprints) {
+        state.delta ??= {};
+        state.delta.committed ??= {};
+        for (const key of landed) {
+            const fingerprint = pending.fingerprints[key];
+            if (typeof fingerprint !== 'string') continue;
+            if (commitFingerprint) commitFingerprint(key, fingerprint);
+            else state.delta.committed[key] = fingerprint;
+        }
+    }
     state.pending = null;
     await persist();
     logger?.info(`Resumed batch of ${pending.keys.length} records from the previous run segment: ${landed.length} were `
@@ -131,12 +151,17 @@ export async function settlePendingBatch({
 export function reconcileState(state, datasetItems) {
     initState(state);
     const byType = {};
+    const byChange = { new: 0, updated: 0 };
     for (const item of datasetItems) {
         state.seen[dedupeKey(item)] = 1;
         byType[item.recordType] = (byType[item.recordType] ?? 0) + 1;
+        if (Object.hasOwn(byChange, item.changeType)) byChange[item.changeType] += 1;
     }
     const { counters } = state;
     counters.pushed = Math.max(counters.pushed, datasetItems.length);
+    // Delta counters of a batch written but not yet recorded in RUN_STATE when the segment died.
+    counters.deltaNew = Math.max(counters.deltaNew, byChange.new);
+    counters.deltaUpdated = Math.max(counters.deltaUpdated, byChange.updated);
     for (const [type, count] of Object.entries(byType)) {
         counters.byType[type] = Math.max(counters.byType[type] ?? 0, count);
     }
@@ -184,8 +209,10 @@ export async function runPipeline({
     logger = { info: () => {}, warning: () => {} },
     now = () => new Date().toISOString(),
     progress = {},
+    delta = null,
 }) {
     initState(state);
+    const rollup = input.includeManufacturerRollup ? initRollup(state) : null;
     const fingerprint = queryFingerprint(input, datasets);
     if (state.fingerprint !== fingerprint) {
         state.cursors = {};
@@ -309,8 +336,12 @@ export async function runPipeline({
         const batch = [];
         const taken = new Map(ready.map((s) => [s, 0]));
         const batchKeys = new Set();
+        const fingerprints = {};
+        /** Every non-excluded record looked at (delivered, duplicate or unchanged): feeds the rollup. */
+        const processed = [];
         let duplicates = 0;
         let filtered = 0;
+        let unchanged = 0;
         while (batch.length < size) {
             const open = ready.filter((s) => taken.get(s) < s.queue.length);
             // Refill before continuing, unless the exhausted stream has no further pages.
@@ -324,13 +355,29 @@ export async function runPipeline({
                 if (excluded || Object.hasOwn(seen, key) || batchKeys.has(key)) {
                     stream.sparse = true;
                     if (excluded) filtered += 1;
-                    else duplicates += 1;
-                } else {
-                    batchKeys.add(key);
-                    batch.push(record);
-                    turn += 1;
-                    break;
+                    else {
+                        duplicates += 1;
+                        processed.push(record);
+                    }
+                    continue;
                 }
+                batchKeys.add(key);
+                processed.push(record);
+                const verdict = delta ? delta.classify(record) : null;
+                if (verdict?.changeType === 'unchanged') {
+                    // Delivered before through this state store and nothing tracked changed: $0.
+                    stream.sparse = true;
+                    unchanged += 1;
+                    continue;
+                }
+                if (verdict) {
+                    record.changeType = verdict.changeType;
+                    record.changedFields = verdict.changedFields;
+                    fingerprints[key] = verdict.fingerprint;
+                }
+                batch.push(record);
+                turn += 1;
+                break;
             }
         }
 
@@ -344,10 +391,11 @@ export async function runPipeline({
         await track((async () => {
             const keys = batch.map(dedupeKey);
             const idempotencyKey = chargeIdempotencyKeyForKeys(keys, runId);
-            if (batch.length && isPpe) {
+            if (batch.length && (isPpe || delta)) {
                 // Write-ahead: announce the batch durably before writing it. A failure here throws
-                // with nothing written or charged.
-                state.pending = { keys, idempotencyKey };
+                // with nothing written or charged. In delta mode it also carries the fingerprints,
+                // which are committed only for rows that reach the dataset.
+                state.pending = { keys, idempotencyKey, ...(delta ? { fingerprints } : {}) };
                 await persist(state);
             }
             if (batch.length) {
@@ -358,12 +406,22 @@ export async function runPipeline({
             }
 
             for (const record of batch) {
-                seen[dedupeKey(record)] = 1;
+                const key = dedupeKey(record);
+                seen[key] = 1;
                 counters.pushed += 1;
                 counters.byType[record.recordType] = (counters.byType[record.recordType] ?? 0) + 1;
+                if (delta) {
+                    // The row is in the dataset: from now on it counts as delivered for change tracking.
+                    delta.commit(key, fingerprints[key]);
+                    if (record.changeType === 'updated') counters.deltaUpdated += 1;
+                    else counters.deltaNew += 1;
+                }
             }
             counters.duplicatesSkipped += duplicates;
             counters.filteredOut += filtered;
+            counters.deltaSkippedUnchanged += unchanged;
+            if (rollup) for (const record of processed) addToRollup(rollup, record);
+            if (batch.length && !isPpe) state.pending = null;
             for (const [stream, count] of taken) {
                 stream.queue.splice(0, count);
                 cursors[stream.dataset].skip += count;
@@ -402,6 +460,7 @@ export async function runPipeline({
         charged: counters.charged,
         duplicatesSkipped: counters.duplicatesSkipped,
         filteredOut: counters.filteredOut,
+        deltaSkippedUnchanged: counters.deltaSkippedUnchanged,
         byType: { ...counters.byType },
         totalMatches: Object.fromEntries(streams.map((s) => [s.dataset, s.totalMatches])),
         failedDatasets: failed,

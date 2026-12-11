@@ -3,6 +3,7 @@
  * records the user did not ask for) is rejected instead of ignored.
  */
 import { sanitizeTerm } from './queries.js';
+import { DEFAULT_STATE_STORE_NAME } from './delta.js';
 
 export const DATASET_NAMES = Object.freeze(['510k', 'recall', 'enforcement']);
 export const RECALL_CLASSES = Object.freeze(['Class I', 'Class II', 'Class III']);
@@ -19,7 +20,12 @@ export const LIMITS = Object.freeze({
     maxItemsMax: 25_000,
     maxConcurrencyDefault: 2,
     maxConcurrencyMax: 5,
+    stateStoreNameMin: 3,
+    stateStoreNameMax: 63,
 });
+
+/** Apify storage names: letters, digits and hyphens, starting and ending with a letter or digit. */
+export const STATE_STORE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9-]{1,61}[a-zA-Z0-9]$/;
 
 const PRODUCT_CODE_RE = /^[A-Za-z0-9]{3}$/;
 const K_NUMBER_RE = /^(?:K|BK|DEN)\d{6}$/;
@@ -61,6 +67,31 @@ function boundedInteger(raw, name, fallback, max) {
         throw new InputError(`"${name}" must be an integer from 1 to ${max}.`);
     }
     return value;
+}
+
+function parseBoolean(raw, name, fallback) {
+    const value = raw[name];
+    if (value === undefined || value === null) return fallback;
+    if (typeof value !== 'boolean') throw new InputError(`"${name}" must be true or false.`);
+    return value;
+}
+
+/**
+ * Name of the named key-value store that keeps delta fingerprints between runs. Strict, because it
+ * becomes a storage name on the platform: anything else is rejected rather than rewritten.
+ */
+export function parseStateStoreName(value) {
+    if (value === undefined || value === null || value === '') return DEFAULT_STATE_STORE_NAME;
+    if (typeof value !== 'string') throw new InputError('"stateStoreName" must be a string.');
+    const name = value.trim();
+    if (!STATE_STORE_NAME_RE.test(name)) {
+        throw new InputError(`"stateStoreName" ${quote(value)} must be ${LIMITS.stateStoreNameMin}-${LIMITS.stateStoreNameMax} `
+            + 'characters of letters, digits and hyphens, starting and ending with a letter or digit.');
+    }
+    if (name.toLowerCase() === 'default') {
+        throw new InputError('"stateStoreName" must not be "default": the run\'s default store does not survive between runs.');
+    }
+    return name;
 }
 
 function parseDate(raw, name) {
@@ -226,6 +257,9 @@ export function parseInput(raw = {}) {
         searchQuery,
         maxItems: boundedInteger(raw, 'maxItems', LIMITS.maxItemsDefault, LIMITS.maxItemsMax),
         maxConcurrency: boundedInteger(raw, 'maxConcurrency', LIMITS.maxConcurrencyDefault, LIMITS.maxConcurrencyMax),
+        deltaMode: parseBoolean(raw, 'deltaMode', false),
+        stateStoreName: parseStateStoreName(raw.stateStoreName),
+        includeManufacturerRollup: parseBoolean(raw, 'includeManufacturerRollup', true),
         notes,
     };
 }

@@ -9,8 +9,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 /** Runs the real entry point with local Apify storage and local pay-per-event emulation. */
-async function runActor(input, { mode = 'ok', env = {} } = {}) {
-    const dir = await mkdtemp(path.join(tmpdir(), 'openfda-e2e-'));
+async function runActor(input, { mode = 'ok', env = {}, dir: sharedDir = null } = {}) {
+    const dir = sharedDir ?? await mkdtemp(path.join(tmpdir(), 'openfda-e2e-'));
     const kv = path.join(dir, 'key_value_stores', 'default');
     await mkdir(kv, { recursive: true });
     await writeFile(path.join(kv, 'INPUT.json'), JSON.stringify(input));
@@ -41,8 +41,9 @@ async function runActor(input, { mode = 'ok', env = {} } = {}) {
         charged: (await readAll('charging_log')).reduce((sum, c) => sum + c.chargedCount, 0),
         output: await readKey('OUTPUT'),
         state: await readKey('RUN_STATE'),
+        rollups: await readKey('MANUFACTURER_ROLLUPS'),
     };
-    await rm(dir, { recursive: true, force: true });
+    if (!sharedDir) await rm(dir, { recursive: true, force: true });
     return result;
 }
 
@@ -135,4 +136,38 @@ test('end to end: exhausted dataset writes fail the run unbilled', async () => {
     const run = await runActor({ ...input, maxItems: 30 }, { mode: 'pushdown' });
     assert.notEqual(run.code, 0);
     assert.equal(run.items.length + run.charged, 0);
+});
+
+test('end to end: delta mode across two runs uses a named store; the second run is $0', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'openfda-e2e-delta-'));
+    try {
+        const deltaInput = { ...input, maxItems: 40, deltaMode: true, stateStoreName: 'e2e-delta-state' };
+        const first = await runActor(deltaInput, { dir });
+        assert.equal(first.code, 0, first.log);
+        assert.equal(first.items.length, 40);
+        assert.ok(first.items.every((i) => i.changeType === 'new'));
+        assert.equal(first.charged, 40);
+        assert.equal(first.output.delta.newCount, 40);
+        assert.equal(first.output.delta.trackedKeysTotal, 40);
+        const shards = await readdir(path.join(dir, 'key_value_stores', 'e2e-delta-state'));
+        assert.ok(shards.includes('MANIFEST.json'), shards.join());
+
+        const second = await runActor(deltaInput, { dir });
+        assert.equal(second.code, 0, second.log);
+        assert.equal(second.items.length, 40, 'the next 40 matches are new to the store');
+        assert.equal(second.output.deltaSkippedUnchanged, 40);
+        assert.equal(second.charged, 40);
+        assert.equal(second.output.delta.trackedKeysTotal, 80);
+        assert.equal(second.rollups.manufacturers[0].displayName, 'Stub Co');
+        assert.equal(second.rollups.manufacturers[0].clearance510kCount, 80);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+});
+
+test('end to end: an invalid state store name fails before any request, unbilled', async () => {
+    const run = await runActor({ ...input, deltaMode: true, stateStoreName: 'bad_name' });
+    assert.notEqual(run.code, 0);
+    assert.equal(run.items.length + run.charged, 0);
+    assert.match(run.log, /stateStoreName/);
 });

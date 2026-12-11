@@ -11,10 +11,21 @@
       "editor": "select",
       "items": {
         "type": "string",
-        "enum": ["510k", "recall", "enforcement"],
-        "enumTitles": ["510(k) clearances", "Device recalls", "Enforcement reports"]
+        "enum": [
+          "510k",
+          "recall",
+          "enforcement"
+        ],
+        "enumTitles": [
+          "510(k) clearances",
+          "Device recalls",
+          "Enforcement reports"
+        ]
       },
-      "default": ["510k", "recall"]
+      "default": [
+        "510k",
+        "recall"
+      ]
     },
     "applicants": {
       "title": "Companies (applicant / recalling firm)",
@@ -48,8 +59,16 @@
       "editor": "select",
       "items": {
         "type": "string",
-        "enum": ["Class I", "Class II", "Class III"],
-        "enumTitles": ["Class I (most serious)", "Class II", "Class III"]
+        "enum": [
+          "Class I",
+          "Class II",
+          "Class III"
+        ],
+        "enumTitles": [
+          "Class I (most serious)",
+          "Class II",
+          "Class III"
+        ]
       }
     },
     "dateFrom": {
@@ -86,6 +105,32 @@
       "default": 2,
       "minimum": 1,
       "maximum": 5
+    },
+    "deltaMode": {
+      "title": "Delta mode: only new or changed records",
+      "type": "boolean",
+      "description": "For scheduled monitoring. Remembers every record delivered through the state store below and, on later runs, delivers (and bills) only records that are new or whose tracked fields changed: recall status, recall class, termination date, reason, distribution, quantity, 510(k) decision. Unchanged records are skipped at no charge. Off: every matching record is delivered, as before.",
+      "default": false,
+      "editor": "checkbox",
+      "sectionCaption": "Change tracking & manufacturer rollups",
+      "sectionDescription": "Turn a scheduled run into a stream of only what changed, and get a per-manufacturer risk summary in the key-value store."
+    },
+    "stateStoreName": {
+      "title": "Delta state store name",
+      "type": "string",
+      "description": "Named key-value store in your Apify account that keeps the fingerprints between runs (used only with delta mode). Use one name per monitoring pipeline: a record delivered through a store is not delivered again through it unless it changes. 3-63 letters, digits or hyphens, starting and ending with a letter or digit.",
+      "default": "openfda-510k-recall-delta-state",
+      "editor": "textfield",
+      "minLength": 3,
+      "maxLength": 63,
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9-]{1,61}[a-zA-Z0-9]$"
+    },
+    "includeManufacturerRollup": {
+      "title": "Manufacturer risk-history rollup",
+      "type": "boolean",
+      "description": "Writes MANUFACTURER_ROLLUPS to the run's key-value store: per manufacturer or applicant (names normalized, legal-form suffixes folded), 510(k) clearance count, recall counts by class, recall-to-clearance ratio, top root causes, latest clearance and recall dates and highest severity. No extra charge.",
+      "default": true,
+      "editor": "checkbox"
     }
   }
 }

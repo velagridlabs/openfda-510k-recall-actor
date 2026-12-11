@@ -1,21 +1,26 @@
 {
   "name": "openfda-510k-recall-actor",
   "title": "openFDA 510(k) Clearances & Medical Device Recall Monitor",
-  "description": "Zero-maintenance FDA medical device intelligence pipeline: 510(k) clearances, Class I-III recalls, and enforcement reports unified into one auditable schema for workflows, bulk watchlists, and MCP agents. Pay only for delivered records ($2/1k; empty/failed runs free).",
-  "seoTitle": "FDA 510(k) Clearance & Medical Device Recall Pipeline & MCP",
-  "seoDescription": "Unified, zero-maintenance FDA 510(k) clearances, Class I-III device recalls & enforcement pipeline for workflows and AI agents. $2/1k records, $0 on empty runs.",
-  "categories": ["BUSINESS", "AUTOMATION", "DEVELOPER_TOOLS"],
+  "description": "Zero-maintenance FDA device regulatory monitoring: 510(k) clearances, Class I-III recalls & enforcement in one auditable schema. Delta mode bills only what changed since the last run; free manufacturer risk-history rollups. $2/1k records.",
+  "seoTitle": "FDA 510(k) & Device Recall Monitor: Delta Feed & MCP",
+  "seoDescription": "Monitor FDA 510(k) clearances & Class I-III device recalls: delta mode delivers only changes since last run, plus manufacturer risk rollups. MCP-ready.",
+  "categories": [
+    "BUSINESS",
+    "AUTOMATION",
+    "DEVELOPER_TOOLS"
+  ],
   "github_repo": "velagridlabs/openfda-510k-recall-actor",
   "ppe_event": {
     "fda-record-delivered": {
       "eventTitle": "FDA record delivered",
-      "eventDescription": "One 510(k) clearance, device recall or enforcement record delivered to the dataset. Empty and failed searches are free.",
+      "eventDescription": "One 510(k) clearance, device recall or enforcement record delivered to the dataset (in delta mode: only new or updated records). Unchanged records, empty and failed searches are free.",
       "eventPriceUsd": 0.002
     }
   },
   "monetization_notes": [
     "The price is a recommendation; if it changes, update the README pricing table to match.",
-    "Remove the synthetic 'apify-default-dataset-item' event: the Actor already charges fda-record-delivered per dataset item, so leaving it would bill every record twice."
+    "Remove the synthetic 'apify-default-dataset-item' event: the Actor already charges fda-record-delivered per dataset item, so leaving it would bill every record twice.",
+    "Delta mode and MANUFACTURER_ROLLUPS add no event: unchanged records skipped by delta mode are never charged; keep fda-record-delivered as the only event."
   ],
   "environment_variables": [
     {
@@ -31,11 +36,31 @@
     "timeoutSecs": 3600
   },
   "test_input": {
-    "datasets": ["510k", "recall", "enforcement"],
-    "applicants": ["Medtronic"],
+    "datasets": [
+      "510k",
+      "recall",
+      "enforcement"
+    ],
+    "applicants": [
+      "Medtronic"
+    ],
     "dateFrom": "2024-01-01",
     "dateTo": "2024-12-31",
     "maxItems": 9
   },
-  "expected_test_result": "status SUCCEEDED; 9 records, 3 each of recordType 510k, recall and enforcement, all with a Medtronic company name and a 2024 eventDate; fda-record-delivered charged 9 times."
+  "expected_test_result": "status SUCCEEDED; 9 records, 3 each of recordType 510k, recall and enforcement, all with a Medtronic company name and a 2024 eventDate; fda-record-delivered charged 9 times.",
+  "test_input_delta": {
+    "datasets": [
+      "recall"
+    ],
+    "applicants": [
+      "Medtronic"
+    ],
+    "dateFrom": "2024-01-01",
+    "dateTo": "2024-12-31",
+    "maxItems": 5,
+    "deltaMode": true,
+    "stateStoreName": "qa-openfda-delta-smoke"
+  },
+  "expected_test_result_delta": "Run twice with test_input_delta: run 1 delivers and charges 5 records with changeType \"new\"; run 2 delivers 0 records, charges 0 and reports OUTPUT.deltaSkippedUnchanged = 5. MANUFACTURER_ROLLUPS lists MEDTRONIC with recallCounts. Delete the qa-openfda-delta-smoke store afterwards."
 }

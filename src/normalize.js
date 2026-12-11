@@ -153,6 +153,9 @@ export function normalizeRecord(dataset, raw, { fetchedAt = new Date().toISOStri
         ...fields,
         sourceEndpoint: `https://api.fda.gov${DATASET_CONFIG[dataset].path}`,
         fetchedAt,
+        // Set by delta mode to "new" or "updated"; a full (non-delta) run delivers snapshots.
+        changeType: 'snapshot',
+        changedFields: [],
         details,
     };
 }

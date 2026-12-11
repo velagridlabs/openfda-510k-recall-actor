@@ -33,7 +33,7 @@ function assertRealFields(view, name) {
 
 test('dataset views overview, class_i_recalls and clearances_510k exist and use only real fields', async () => {
     const { views } = await json('.actor/dataset_schema.json');
-    for (const name of ['overview', 'class_i_recalls', 'clearances_510k', 'recalls_enforcement']) {
+    for (const name of ['overview', 'class_i_recalls', 'clearances_510k', 'recalls_enforcement', 'delta_changes']) {
         assert.ok(views[name], `missing view ${name}`);
         assertRealFields(views[name], name);
     }
@@ -82,8 +82,19 @@ test('output schema is registered in actor.json and exposes the views and KV OUT
         assert.ok(templates.includes(`{{links.apiDefaultDatasetUrl}}/items?view=${view}`), `output schema links view ${view}`);
     }
     assert.equal(output.properties.summary.template, '{{links.apiDefaultKeyValueStoreUrl}}/records/OUTPUT');
+    assert.equal(output.properties.manufacturerRollups.template, '{{links.apiDefaultKeyValueStoreUrl}}/records/MANUFACTURER_ROLLUPS');
     for (const prop of Object.values(output.properties)) {
         assert.equal(prop.type, 'string');
         assert.ok(prop.title && prop.description);
     }
+});
+
+test('delta_changes leads with the change type and changed fields', async () => {
+    const { views } = await json('.actor/dataset_schema.json');
+    const { fields } = views.delta_changes.transformation;
+    assert.deepEqual(fields.slice(0, 2), ['changeType', 'changedFields']);
+    for (const field of ['recordType', 'recordId', 'status', 'recallClass', 'details.dateTerminated', 'details.distributionPattern']) {
+        assert.ok(fields.includes(field), field);
+    }
+    assert.ok(views.overview.transformation.fields.includes('changeType'));
 });

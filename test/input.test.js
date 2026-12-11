@@ -133,3 +133,27 @@ test('applicantNamesText cannot inject query syntax', () => {
     assert.deepEqual(parsed.applicants, ['Acme OR applicant', 'Foo) AND (bar']);
     assert.ok(parsed.notes.some((n) => n.startsWith('applicantNamesText:')));
 });
+
+test('deltaMode, stateStoreName and includeManufacturerRollup: defaults and strict validation', () => {
+    const defaults = parseInput({});
+    assert.equal(defaults.deltaMode, false);
+    assert.equal(defaults.stateStoreName, 'openfda-510k-recall-delta-state');
+    assert.equal(defaults.includeManufacturerRollup, true);
+
+    const custom = parseInput({ deltaMode: true, stateStoreName: '  Weekly-Recalls-2026 ', includeManufacturerRollup: false });
+    assert.equal(custom.deltaMode, true);
+    assert.equal(custom.stateStoreName, 'Weekly-Recalls-2026');
+    assert.equal(custom.includeManufacturerRollup, false);
+    assert.equal(parseInput({ stateStoreName: '' }).stateStoreName, 'openfda-510k-recall-delta-state');
+    assert.equal(parseInput({ stateStoreName: 'abc' }).stateStoreName, 'abc');
+    assert.equal(parseInput({ stateStoreName: 'a'.repeat(63) }).stateStoreName.length, 63);
+
+    for (const bad of ['ab', 'a'.repeat(64), '-leading', 'trailing-', 'under_score', 'dot.name', 'space name', 'slash/name',
+        '../escape', 'ünicode', 'default', 'DEFAULT', 'emoji😀x']) {
+        assert.throws(() => parseInput({ stateStoreName: bad }), InputError, bad);
+    }
+    assert.throws(() => parseInput({ stateStoreName: 42 }), /must be a string/);
+    assert.throws(() => parseInput({ deltaMode: 'true' }), /"deltaMode" must be true or false/);
+    assert.throws(() => parseInput({ deltaMode: 1 }), InputError);
+    assert.throws(() => parseInput({ includeManufacturerRollup: 'no' }), /"includeManufacturerRollup" must be true or false/);
+});

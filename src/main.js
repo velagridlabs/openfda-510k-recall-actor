@@ -8,12 +8,15 @@ import {
     CHARGE_EVENT_NAME, initState, reconcileState, runPipeline, settlePendingBatch,
 } from './pipeline.js';
 import { dedupeKey } from './normalize.js';
+import { DeltaStateError, createDeltaTracker } from './delta.js';
+import { ROLLUP_KEY, buildRollupReport, initRollup } from './rollup.js';
 import {
     createRunControl, createSerialPersister, registerShutdownHandlers, scheduleTimeoutGuard,
 } from './run_state.js';
 
 export const STATE_KEY = 'RUN_STATE';
 export const SUMMARY_KEY = 'OUTPUT';
+export { ROLLUP_KEY };
 const MIGRATION_WAIT_MS = 120_000;
 
 /**
@@ -23,6 +26,7 @@ const MIGRATION_WAIT_MS = 120_000;
  */
 export function buildSummary({
     totals, isPpe, chargingManager, skipped = [], client, startedAt, now = Date.now, status = 'succeeded', runSegments = 1,
+    delta = null, manufacturerRollup = null,
 }) {
     const { chargeError, ...rest } = totals;
     return {
@@ -34,6 +38,17 @@ export function buildSummary({
         charged: isPpe ? chargingManager.getChargedEventCount(CHARGE_EVENT_NAME) : 0,
         chargeError: chargeError ?? null,
         skippedDatasets: skipped,
+        deltaSkippedUnchanged: rest.deltaSkippedUnchanged ?? 0,
+        delta: delta ?? {
+            enabled: false,
+            stateStoreName: null,
+            newCount: 0,
+            updatedCount: 0,
+            skippedUnchangedCount: 0,
+            trackedKeysTotal: null,
+            persistError: null,
+        },
+        manufacturerRollup: manufacturerRollup ?? { enabled: false, key: null, manufacturerCount: 0 },
         runSegments,
         openFdaRequests: client?.stats?.requests ?? 0,
         retries: client?.stats?.retries ?? 0,
@@ -50,6 +65,7 @@ function liveTotals(state, progress, flags) {
         pushed: counters.pushed,
         duplicatesSkipped: counters.duplicatesSkipped,
         filteredOut: counters.filteredOut,
+        deltaSkippedUnchanged: counters.deltaSkippedUnchanged ?? 0,
         byType: { ...counters.byType },
         totalMatches: Object.fromEntries((progress.streams ?? []).map((s) => [s.dataset, s.totalMatches])),
         failedDatasets: progress.failedDatasets ?? [],
@@ -66,7 +82,7 @@ async function loadDeliveredKeys() {
     const dataset = await Actor.openDataset();
     const items = [];
     for (;;) {
-        const page = await dataset.getData({ offset: items.length, limit: 1000, fields: ['recordType', 'recordId'] });
+        const page = await dataset.getData({ offset: items.length, limit: 1000, fields: ['recordType', 'recordId', 'changeType'] });
         items.push(...page.items);
         if (page.items.length < 1000) return items;
     }
@@ -86,6 +102,7 @@ export async function executeRun({
     isPpe,
     getValue,
     setValue,
+    openStateStore = null,
     loadDeliveredItems,
     pushData,
     charge,
@@ -98,6 +115,7 @@ export async function executeRun({
     logger = log,
     now = Date.now,
     summaryIntervalMs = 5000,
+    deltaFlushIntervalMs = 5000,
     sleep,
 }) {
     const startedAt = now();
@@ -113,6 +131,23 @@ export async function executeRun({
     const progress = {};
     let totals = null;
     let status = 'running';
+
+    // Delta mode: a named store that outlives the run keeps the fingerprints of delivered records.
+    // Opened inside the try block below, so a failure still leaves RUN_STATE and OUTPUT behind.
+    let delta = null;
+    const rollup = input.includeManufacturerRollup ? initRollup(state) : null;
+    const deltaSummary = () => (input.deltaMode ? {
+        enabled: true,
+        stateStoreName: input.stateStoreName,
+        newCount: state.counters.deltaNew,
+        updatedCount: state.counters.deltaUpdated,
+        skippedUnchangedCount: state.counters.deltaSkippedUnchanged,
+        // Until the state store is loaded (or if it could not be), the tracked total is unknown.
+        ...(delta ? delta.summary() : { trackedKeysTotal: null, persistError: null }),
+    } : null);
+    const rollupReport = () => buildRollupReport(rollup, {
+        datasets, deltaMode: Boolean(delta), now, status: control.stopReason ?? status,
+    });
 
     const statePersister = createSerialPersister({
         write: (snapshot) => setValue(STATE_KEY, snapshot),
@@ -130,7 +165,22 @@ export async function executeRun({
         now,
         status: control.stopReason ?? status,
         runSegments: state.segments,
+        delta: deltaSummary(),
+        manufacturerRollup: rollup
+            ? { enabled: true, key: ROLLUP_KEY, manufacturerCount: Object.keys(rollup.entities).length }
+            : null,
     });
+    const rollupPersister = rollup ? createSerialPersister({
+        write: (snapshot) => setValue(ROLLUP_KEY, snapshot),
+        snapshot: rollupReport,
+        logger,
+        label: ROLLUP_KEY,
+    }) : null;
+    // Delta fingerprints first (so OUTPUT reports the stored key count), then rollups, then OUTPUT.
+    const flushExtras = async () => {
+        if (delta) await delta.flushSafe();
+        if (rollupPersister) await rollupPersister.flushSafe();
+    };
     const summaryPersister = createSerialPersister({
         write: (snapshot) => setValue(SUMMARY_KEY, snapshot),
         snapshot: currentSummary,
@@ -142,7 +192,10 @@ export async function executeRun({
         on,
         control,
         flushState: statePersister.flush,
-        flushSummary: summaryPersister.flush,
+        flushSummary: async () => {
+            await flushExtras();
+            await summaryPersister.flush();
+        },
         logger,
     });
     const cancelTimeoutGuard = scheduleTimeoutGuard({
@@ -153,18 +206,32 @@ export async function executeRun({
         onHardStop: async () => {
             await control.drain();
             await statePersister.flushSafe();
+            await flushExtras();
             await summaryPersister.flushSafe();
         },
     });
 
     // RUN_STATE on every call (write-ahead and after every charge); OUTPUT at most every few seconds,
     // so even a hard kill leaves a recent cumulative summary behind.
+    // Delta fingerprints: throttled too. Until a flush lands they are kept in RUN_STATE
+    // (state.delta.committed), so a resurrect re-flushes them.
     let lastSummaryAt = now();
+    let lastDeltaFlushAt = now();
+    const background = new Set();
+    const inBackground = (promise) => {
+        background.add(promise);
+        promise.finally(() => background.delete(promise));
+    };
     const persist = async () => {
         await statePersister.flush();
+        if (delta && now() - lastDeltaFlushAt >= deltaFlushIntervalMs) {
+            lastDeltaFlushAt = now();
+            inBackground(delta.flushSafe());
+        }
         if (now() - lastSummaryAt >= summaryIntervalMs) {
             lastSummaryAt = now();
-            summaryPersister.flushSafe();
+            inBackground(rollupPersister ? rollupPersister.flushSafe() : Promise.resolve());
+            inBackground(summaryPersister.flushSafe());
         }
     };
 
@@ -182,6 +249,20 @@ export async function executeRun({
             logger,
         });
         await statePersister.flush();
+        if (input.deltaMode) {
+            if (!openStateStore) throw new Error('deltaMode needs a state store.');
+            const tracker = createDeltaTracker({
+                store: await openStateStore(input.stateStoreName),
+                storeName: input.stateStoreName,
+                state,
+                runId,
+                logger,
+                now,
+            });
+            const { trackedKeys } = await tracker.load();
+            delta = tracker;
+            logger.info(`Delta mode: ${trackedKeys} previously delivered records tracked in state store "${input.stateStoreName}".`);
+        }
         await summaryPersister.flushSafe();
         logger.info('Starting openFDA 510(k) Clearances & Medical Device Recall Monitor (VelaGrid Labs)', {
             ...Object.fromEntries(Object.entries(input).filter(([k]) => k !== 'notes')),
@@ -208,6 +289,7 @@ export async function executeRun({
             track: (promise) => control.track(promise),
             logger,
             progress,
+            delta,
             ...(sleep ? { sleep } : {}),
         });
         status = totals.chargeError ? 'failed' : 'succeeded';
@@ -217,6 +299,8 @@ export async function executeRun({
     } finally {
         cancelTimeoutGuard();
         await statePersister.flushSafe();
+        await Promise.allSettled([...background]);
+        await flushExtras();
         await summaryPersister.flushSafe();
         // A later segment in this process registers its own handlers; this one's state is final.
         for (const [event, handler] of Object.entries(handlers)) off(event, handler);
@@ -259,6 +343,7 @@ export async function main() {
         isPpe,
         getValue: (key) => Actor.getValue(key),
         setValue: (key, value) => Actor.setValue(key, value),
+        openStateStore: (name) => Actor.openKeyValueStore(name),
         loadDeliveredItems: loadDeliveredKeys,
         pushData: (records) => Actor.pushData(records),
         charge: ({ count, idempotencyKey }) => Actor.charge({ eventName: CHARGE_EVENT_NAME, count, idempotencyKey }),
@@ -272,14 +357,24 @@ export async function main() {
         timeoutAt: env.timeoutAt ?? null,
         logger: log,
     });
-    let { totals, summary, stopReason } = await runSegment();
-    while (stopReason === 'migrating') {
-        // Never report a migrated run as finished: on the platform the SDK's Actor.reboot() replaces
-        // this container (RUN_STATE and OUTPUT are already saved). If it is still alive after the
-        // wait, or when running locally, where reboot is a no-op, resume here as a new segment.
-        if (Actor.isAtHome()) await new Promise((resolve) => { setTimeout(resolve, MIGRATION_WAIT_MS); });
-        log.info('Resuming after the migration event.');
+    let totals;
+    let summary;
+    let stopReason;
+    try {
         ({ totals, summary, stopReason } = await runSegment());
+        while (stopReason === 'migrating') {
+            // Never report a migrated run as finished: on the platform the SDK's Actor.reboot() replaces
+            // this container (RUN_STATE and OUTPUT are already saved). If it is still alive after the
+            // wait, or when running locally, where reboot is a no-op, resume here as a new segment.
+            if (Actor.isAtHome()) await new Promise((resolve) => { setTimeout(resolve, MIGRATION_WAIT_MS); });
+            log.info('Resuming after the migration event.');
+            ({ totals, summary, stopReason } = await runSegment());
+        }
+    } catch (err) {
+        if (!(err instanceof DeltaStateError)) throw err;
+        await Actor.fail(`${err.message} Use another stateStoreName, or delete that store to start over. `
+            + 'No records were delivered or charged by this run segment.');
+        return;
     }
     log.info('Run finished', summary);
 
